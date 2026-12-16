@@ -4,6 +4,8 @@
 // actions to the host and receives the match state back.
 
 const PREFIX = "esp5duel-v1-";
+const APP_VERSION = 3;     // bump together with the ?v= in index.html when the match protocol changes
+const VERSION_MSG = "You and your opponent have different versions of the game open. Both of you: reload the page (Ctrl+Shift+R on Windows, Cmd+Shift+R on Mac), then create / join the room again.";
 const TIMES = {
   short: { vocab: 30, word: 60, comp: 120, summary: 240 },
   normal: { vocab: 45, word: 90, comp: 180, summary: 360 },
@@ -106,10 +108,14 @@ function joinRoom(code) {
   peer.on("open", () => {
     const conn = peer.connect(PREFIX + code, { reliable: true });
     NET.conn = conn;
-    conn.on("open", () => conn.send({ a: "hello", name }));
+    conn.on("open", () => conn.send({ a: "hello", name, v: APP_VERSION }));
     conn.on("data", (d) => {
       if (d.err) { clearTimeout(timeout); homeMsg(d.err, true); cleanup(); return; }
-      if (d.s) { clearTimeout(timeout); G = d.s; render(); }
+      if (d.s) {
+        clearTimeout(timeout);
+        if (d.s.version !== APP_VERSION) { homeMsg(VERSION_MSG, true); cleanup(); showSection("home"); return; }
+        G = d.s; render();
+      }
     });
     conn.on("close", () => hostLeft());
     conn.on("error", () => hostLeft());
@@ -162,6 +168,14 @@ function hostHandle(p, d) {
   const L = G.log[G.log.length - 1];
   switch (d.a) {
     case "hello":
+      if (p === 1 && d.v !== APP_VERSION) {   // an old cached copy of the game: refuse instead of breaking mid-match
+        const conn = NET.conn;
+        send({ err: VERSION_MSG });
+        NET.conn = null;
+        setTimeout(() => { try { conn.close(); } catch (e) {} }, 800);
+        showBanner("Your opponent has a different version of the game open — they need to reload the page and join again.", false);
+        return;
+      }
       if (p === 1) G.players[1] = { name: String(d.name || "Player 2").slice(0, 30) };
       break;
     case "settings":
@@ -284,6 +298,7 @@ function viewFor() {
   const v = JSON.parse(JSON.stringify(G));
   if (v.phase === "answer") v.answers = v.answers.map((a) => (a ? { submitted: true } : null));
   delete v.deadline;
+  v.version = APP_VERSION;
   v.remaining = v.phase === "answer" ? G.deadline - Date.now() : 0;
   return v;
 }
@@ -308,6 +323,7 @@ function currentView() { return G ? (NET.host ? viewFor() : G) : null; }
 function render() {
   const v = currentView();
   if (!v) { showSection("home"); return; }
+  if (!["lobby", "answer", "result", "final"].includes(v.phase)) { showBanner(VERSION_MSG, true); return; }
   const key = v.phase === "lobby" ? "lobby" : v.phase === "final" ? "final" : v.phase + "-" + v.i;
   if (key !== builtKey) {
     builtKey = key;

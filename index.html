@@ -108,7 +108,7 @@
   <!-- ───────── HOME ───────── -->
   <section id="home">
     <h1>ESP V Reading Duel</h1>
-    <p class="muted" style="margin-top:0">Online 1v1 on <em>English Reading for International Relations – Advanced</em> (Units 1–12). Two players on two computers answer the same worksheet tasks, then mark each other against a model answer.</p>
+    <p class="muted" style="margin-top:0">Online 1v1 on <em>English Reading for International Relations – Advanced</em> (Units 1–12). Two players on two computers answer the same worksheet tasks; the game marks both answers against a model answer.</p>
 
     <div class="card">
       <label><b>Your name</b> (or team name)
@@ -135,14 +135,14 @@
       <ul class="rules">
         <li>Tasks follow the <b>Guide to Study</b> order: <b>I. Words and expressions</b> (explain the meaning as used in the article) → <b>II. Comprehension questions</b> (answer in your own words) → optional <b>III. Summary</b>. The room creator can also add quick <b>Vocabulary (EN → VI)</b> warm-up tasks.</li>
         <li>Both players see the same task and type an answer before the timer runs out. When time is up, whatever you have typed is submitted.</li>
-        <li>Then both answers are revealed with a <b>model answer</b> split into <b>key points</b>. Tick which key points <b>your</b> answer covers and which your <b>opponent’s</b> answer covers. A key point counts if the idea is there, in any wording.</li>
-        <li>Your mark for each key point is the <b>average of your tick and your opponent’s tick</b>, so nobody can raise or lower a score alone. Disagreements show as ½.</li>
+        <li>Then the game <b>marks both answers automatically</b> against a <b>model answer</b> split into <b>key points</b>: you earn a key point when your answer contains its key words or close synonyms. Both answers are marked by exactly the same rules.</li>
+        <li><b>Fail-safe:</b> if the automatic mark is wrong, either player can press <b>Suggest a correction</b> on any answer and tick the right key points. The change only counts if the <b>other player accepts</b>, so marks change only when both agree.</li>
         <li>Have your unit texts open: the articles are not shown in the game.</li>
       </ul>
       <h2 style="margin-top:12px">Scoring</h2>
       <ul class="rules">
         <li>Task value: <b>vocabulary 50</b>, <b>word / expression 100</b>, <b>comprehension question 150</b>, <b>summary 300</b>, shared equally between its key points (like the teacher’s −0.5 for an explanation that only gets half the meaning).</li>
-        <li>A task counts as <b>correct</b> when you earn <b>more than half</b> of its points — so ticking everything on your own answer is not enough; your opponent has to agree on at least part of it.</li>
+        <li>A task counts as <b>correct</b> when your answer earns <b>at least half</b> of its key points.</li>
         <li><b>+25 first to submit</b> when your answer is correct. <b>+25 streak bonus</b> for each correct task from your 3rd in a row onwards.</li>
         <li><b>Winner:</b> the player with the most correct tasks; if tied, the higher points total wins. The host can switch this to “most points” in the room settings.</li>
       </ul>
@@ -220,7 +220,6 @@
         <div class="actions"><span id="answerStatus"></span><button class="primary" id="submitBtn">Submit answer</button></div>
       </div>
 
-      <div id="markArea" hidden></div>
       <div id="resultArea" hidden></div>
     </div>
   </section>
@@ -252,6 +251,7 @@
 </main>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script src="tasks.js"></script>
+<script src="marking.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

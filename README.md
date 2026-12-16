@@ -1,7 +1,7 @@
 # ESP V Reading Duel
 
 An online 1v1 game for **ESP V – English Reading for International Relations (Advanced)**, Units 1–12.
-Two players (or two teams) on **two computers** answer the same worksheet tasks in writing, then mark each other against a model answer.
+Two players (or two teams) on **two computers** answer the same worksheet tasks in writing; the game marks both answers automatically against a model answer.
 
 **Play:** https://datphi2005-lab.github.io/esp5-reading-duel/
 
@@ -18,7 +18,9 @@ Tasks follow the **Guide to Study** in each unit, in the same order:
 - **II. Comprehension questions**: answer in your own words
 - **III. Summary** *(optional final task)*: summarise the article in a short paragraph
 
-For each task, both players type an answer before the timer ends. Whatever is typed when time runs out is submitted automatically. Then both answers are shown next to a **model answer** split into **key points**. Each player ticks which key points **their own** answer covers and which their **opponent's** answer covers.
+For each task, both players type an answer before the timer ends. Whatever is typed when time runs out is submitted automatically. Then the game **marks both answers automatically**: the model answer is split into **key points**, and an answer earns a key point when it contains that point's key words or close synonyms. Both players are marked by exactly the same rules.
+
+**Fail-safe:** if the automatic mark is wrong, either player can press **Suggest a correction** on any answer and tick the key points it really covers. The change only counts if the **other player accepts** it, so a mark changes only when both players agree.
 
 The articles are not shown in the game, so have your unit texts open.
 
@@ -31,8 +33,8 @@ The articles are not shown in the game, so have your unit texts open.
 | Comprehension question | 150 |
 | Summary | 300 |
 
-- A task's points are shared equally between its key points. For each key point, your mark is the **average of your own tick and your opponent's tick**: ✓ if you both agree it is covered, ½ if you disagree, ✗ if neither ticks it. Nobody can raise or lower a score alone.
-- A task is **correct** when you earn **more than half** of its points. Ticking everything on your own answer is not enough; your opponent has to agree on at least part of it.
+- A task's points are shared equally between its key points (like the teacher's −0.5 for an explanation that only gets half the meaning).
+- A task is **correct** when the answer earns **at least half** of its key points.
 - **+25 first to submit**, if that answer is correct.
 - **+25 streak bonus** for each correct task from your 3rd in a row onwards.
 - **Winner:** most correct tasks; if tied, most points. The room creator can switch this to most points first.
@@ -43,4 +45,8 @@ Plain HTML/JS, no build step, hosted on GitHub Pages. The two browsers connect d
 
 ## Editing tasks
 
-All tasks are in [`tasks.js`](tasks.js): for each unit, `words`, `comp` and `summary` entries with `q` (the expression or question), `p` (paragraph), `model` (model answer) and `keys` (key points to tick). Vocabulary pairs are in the `VOCAB` list at the end of the file. Model answers are suggestions written from the unit texts and the class's sample answers. Change them freely.
+All tasks are in [`tasks.js`](tasks.js): for each unit, `words`, `comp` and `summary` entries with `q` (the expression or question), `p` (paragraph), `model` (model answer) and `keys` (key points). Vocabulary pairs are in the `VOCAB` list at the end of the file. Model answers are suggestions written from the unit texts and the class's sample answers.
+
+The marking rules are in [`marking.js`](marking.js): one rule per key point, in the same order as `keys`. The syntax is explained at the top of the file (for example `retaliat*, hit back & china*` means "retaliate/retaliation or hit back, and China"). If you change a key point, change its rule too. Every model answer is checked to earn full marks under its own rules.
+
+The automatic marking was tested on real class answers for Units 3, 5, 7 and 11. It gives half marks where the teacher took off 0.5, and 1 of 3 key points to the answer the teacher took a full point off. Keyword marking can still miss an unusual paraphrase or be fooled by a list of keywords, which is what the both-agree correction is for.

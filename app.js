@@ -1,4 +1,5 @@
-// ESP V Reading Duel — online 1v1 over WebRTC (PeerJS). Tasks live in tasks.js.
+// ESP V Reading Duel — online 1v1 over WebRTC (PeerJS).
+// tasks.js = the tasks and model answers, marking.js = the automatic marking rules.
 // The player who creates the room ("host", player 0) runs the match; the joiner (player 1) sends
 // actions to the host and receives the match state back.
 
@@ -8,10 +9,9 @@ const TIMES = {
   normal: { vocab: 45, word: 90, comp: 180, summary: 360 },
   long: { vocab: 60, word: 150, comp: 300, summary: 600 }
 };
-const MARK_SECS = 150;     // time to tick key points
 const GRACE_MS = 2500;     // wait for a late auto-submitted answer from the other computer
 const BONUS = { speed: 25, streak: 25, streakFrom: 3 };
-const PASS = 0.5;          // a task counts as correct when a player earns MORE than this share of its points
+const PASS = 0.5;          // a task is correct when the answer earns at least this share of its key points
 const NAME_KEY = "esp5-duel-name";
 
 const $ = (id) => document.getElementById(id);
@@ -21,8 +21,10 @@ const NET = { peer: null, conn: null, host: false, code: "" };
 let G = null;          // match state (host: the real one; joiner: last copy received)
 let ME = 0;            // 0 = host, 1 = joiner
 let builtKey = "";     // which screen is currently drawn
-let myDeadline = 0;    // local clock time when the current phase ends
-let autoSent = "";     // phase key for which we already auto-submitted
+let shownRev = -1;     // which version of the current result is drawn
+let myDeadline = 0;    // local clock time when the answer phase ends
+let autoSent = "";     // task for which we already auto-submitted
+let editing = null;    // index of the answer whose correction editor is open (or null)
 
 function shuffle(arr) {
   const a = arr.slice();
@@ -36,7 +38,7 @@ function taskData(ref) {
   if (ref.t === "comp") return U.comp[ref.k];
   return U.summary;
 }
-function newStats() { return { points: 0, correct: 0, missed: 0, blank: 0, speed: 0, streak: 0, best: 0, disputes: 0 }; }
+function newStats() { return { points: 0, correct: 0, missed: 0, blank: 0, speed: 0, streak: 0, best: 0, changed: 0 }; }
 function defaultSettings() {
   return { units: Object.keys(UNITS).map(Number), nVocab: 0, nWords: 3, nComp: 3, summary: true, time: "normal", winRule: "correct" };
 }
@@ -68,7 +70,7 @@ function createRoom() {
   NET.peer = peer;
   peer.on("open", () => {
     G = { phase: "lobby", players: [{ name }, null], settings: defaultSettings(), tasks: [], i: -1,
-          answers: [null, null], marks: [null, null], ready: [false, false], stats: [newStats(), newStats()], log: [], n: 0 };
+          answers: [null, null], ready: [false, false], stats: [newStats(), newStats()], log: [], n: 0, proposal: null, notice: null };
     homeMsg("");
     history.replaceState(null, "", location.pathname);
     render();
@@ -127,7 +129,7 @@ function act(d) { if (NET.host) hostHandle(0, d); else send(d); }
 
 function cleanup() {
   const conn = NET.conn, peer = NET.peer;
-  NET.conn = null; NET.peer = null; G = null; builtKey = "";
+  NET.conn = null; NET.peer = null; G = null; builtKey = ""; editing = null;
   try { conn && conn.close(); } catch (e) {}
   try { peer && peer.destroy(); } catch (e) {}
 }
@@ -157,6 +159,7 @@ function showBanner(text, homeButton) {
 // ───────────────────────── HOST: MATCH LOGIC ─────────────────────────
 function hostHandle(p, d) {
   if (!G || !d || !d.a) return;
+  const L = G.log[G.log.length - 1];
   switch (d.a) {
     case "hello":
       if (p === 1) G.players[1] = { name: String(d.name || "Player 2").slice(0, 30) };
@@ -170,21 +173,32 @@ function hostHandle(p, d) {
     case "answer":
       if (G.phase === "answer" && !G.answers[p]) {
         G.answers[p] = { text: String(d.text || "").slice(0, 5000), n: ++G.n };
-        if (G.answers[0] && G.answers[1]) toMark();
+        if (G.answers[0] && G.answers[1]) finishTask();
       }
       break;
-    case "marks":
-      if (G.phase === "mark" && !G.marks[p]) {
-        const n = taskData(G.tasks[G.i]).keys.length;
-        const clean = (arr) => Array.from({ length: n }, (_, k) => !!(arr && arr[k]));
-        G.marks[p] = { self: clean(d.self), opp: clean(d.opp) };
-        if (G.marks[0] && G.marks[1]) finishTask();
+    case "propose":   // suggest new ticks for one answer; applies only if the OTHER player accepts
+      if (G.phase === "result" && !G.proposal && (d.target === 0 || d.target === 1) && !L.blank[d.target]) {
+        const n = taskData(L.ref).keys.length;
+        const per = Array.from({ length: n }, (_, k) => (d.per && d.per[k] ? 1 : 0));
+        if (per.some((x, k) => x !== L.per[d.target][k])) G.proposal = { by: p, target: d.target, per };
+      }
+      break;
+    case "cancel":
+      if (G.proposal && G.proposal.by === p) G.proposal = null;
+      break;
+    case "respond":
+      if (G.proposal && G.proposal.by !== p) {
+        const pr = G.proposal;
+        if (d.accept) { L.per[pr.target] = pr.per; L.changed[pr.target] = true; L.rev++; recomputeStats(); }
+        G.notice = { text: `${G.players[p].name} ${d.accept ? "accepted" : "rejected"} the correction to ${pr.target === p ? "their own" : G.players[pr.target].name + "’s"} answer.`, id: Date.now() };
+        G.proposal = null;
+        if (G.ready[0] && G.ready[1]) nextTask();
       }
       break;
     case "ready":
       if (G.phase === "result" && !G.ready[p]) {
         G.ready[p] = true;
-        if (G.ready[0] && G.ready[1]) nextTask();
+        if (G.ready[0] && G.ready[1] && !G.proposal) nextTask();
       }
       break;
     case "again":
@@ -195,8 +209,8 @@ function hostHandle(p, d) {
 }
 
 function resetToLobby() {
-  Object.assign(G, { phase: "lobby", tasks: [], i: -1, answers: [null, null], marks: [null, null], ready: [false, false],
-                     stats: [newStats(), newStats()], log: [], n: 0 });
+  Object.assign(G, { phase: "lobby", tasks: [], i: -1, answers: [null, null], ready: [false, false],
+                     stats: [newStats(), newStats()], log: [], n: 0, proposal: null, notice: null });
 }
 
 function startMatch() {
@@ -208,7 +222,8 @@ function startMatch() {
     UNITS[u].comp.forEach((_, k) => comps.push({ t: "comp", u, k }));
   }
   const byOrder = (a, b) => a.u - b.u || a.k - b.k;   // keep the worksheet order
-  const tasks = [...shuffle(vocab).slice(0, st.nVocab || 0).sort(byOrder), ...shuffle(words).slice(0, st.nWords).sort(byOrder), ...shuffle(comps).slice(0, st.nComp).sort(byOrder)];
+  const tasks = [...shuffle(vocab).slice(0, st.nVocab || 0).sort(byOrder), ...shuffle(words).slice(0, st.nWords).sort(byOrder),
+                 ...shuffle(comps).slice(0, st.nComp).sort(byOrder)];
   if (st.summary && st.units.length) tasks.push({ t: "summary", u: st.units[Math.floor(Math.random() * st.units.length)] });
   if (!tasks.length) return;
   Object.assign(G, { tasks, i: -1, stats: [newStats(), newStats()], log: [] });
@@ -217,63 +232,59 @@ function startMatch() {
 
 function nextTask() {
   G.i++;
+  G.proposal = null;
+  G.notice = null;
   if (G.i >= G.tasks.length) { G.phase = "final"; return; }
   const secs = TIMES[G.settings.time][G.tasks[G.i].t];
-  Object.assign(G, { phase: "answer", answers: [null, null], marks: [null, null], ready: [false, false], limit: secs, deadline: Date.now() + secs * 1000 });
+  Object.assign(G, { phase: "answer", answers: [null, null], ready: [false, false], limit: secs, deadline: Date.now() + secs * 1000 });
 }
 
-function toMark() {
-  for (const p of [0, 1]) if (!G.answers[p]) G.answers[p] = { text: "", n: 999 };
-  G.phase = "mark";
-  G.limit = MARK_SECS;
-  G.markDeadline = Date.now() + MARK_SECS * 1000;
-  if (G.answers.every((a) => !a.text.trim())) finishTask();   // nothing to mark
-}
-
+// Both answered (or time is up): mark both answers automatically.
 function finishTask() {
+  for (const p of [0, 1]) if (!G.answers[p]) G.answers[p] = { text: "", n: 999 };
   const ref = G.tasks[G.i], td = taskData(ref);
-  const value = TASK_TYPES[ref.t].value, n = td.keys.length;
-  const blank = G.answers.map((a) => !a || !a.text.trim());
+  const texts = G.answers.map((a) => a.text);
+  const blank = texts.map((t) => !t.trim());
+  const per = texts.map((t) => autoMark(ref, td, t));
   const firstP = [0, 1].filter((p) => !blank[p]).sort((a, b) => G.answers[a].n - G.answers[b].n)[0];
-
-  const res = [0, 1].map((p) => {
-    const selfM = G.marks[p] ? G.marks[p].self : null;
-    const oppM = G.marks[1 - p] ? G.marks[1 - p].opp : null;
-    const per = td.keys.map((_, k) => {
-      if (blank[p]) return 0;
-      const v = [];
-      if (selfM) v.push(selfM[k] ? 1 : 0);
-      if (oppM) v.push(oppM[k] ? 1 : 0);
-      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
-    });
-    const disputes = !blank[p] && selfM && oppM ? td.keys.filter((_, k) => selfM[k] !== oppM[k]).length : 0;
-    const frac = per.reduce((a, b) => a + b, 0) / n;
-    const st = G.stats[p];
-    const base = Math.round(value * frac);
-    let pts = base;
-    const parts = [`${base} / ${value} for key points`];
-    const ok = !blank[p] && frac > PASS + 1e-9;
-    if (blank[p]) { st.blank++; st.streak = 0; }
-    else if (ok) {
-      st.correct++; st.streak++; st.best = Math.max(st.best, st.streak);
-      if (p === firstP) { pts += BONUS.speed; st.speed++; parts.push(`+${BONUS.speed} first to submit`); }
-      if (st.streak >= BONUS.streakFrom) { pts += BONUS.streak; parts.push(`+${BONUS.streak} streak (${st.streak} in a row)`); }
-    } else { st.missed++; st.streak = 0; }
-    st.points += pts;
-    st.disputes += disputes;
-    return { per, frac, pts, parts, ok, blank: blank[p], disputes, selfMarked: !!selfM, oppMarked: !!oppM };
-  });
-  G.log.push({ ref, answers: G.answers.map((a) => (a ? a.text : "")), res });
+  G.log.push({ ref, answers: texts, blank, auto: per.map((x) => x.slice()), per, changed: [false, false], firstP: firstP ?? -1, rev: 0 });
+  recomputeStats();
   G.phase = "result";
 }
 
-// What the players may see right now: answers stay hidden while writing, marks while marking.
+// Points, correct tasks, streaks and bonuses are always recomputed from the marks in the log,
+// so an agreed correction updates everything that depends on it.
+function recomputeStats() {
+  const stats = [newStats(), newStats()];
+  for (const L of G.log) {
+    const td = taskData(L.ref), value = TASK_TYPES[L.ref.t].value, n = td.keys.length;
+    L.res = [0, 1].map((p) => {
+      const st = stats[p];
+      const frac = L.per[p].reduce((a, b) => a + b, 0) / n;
+      const base = Math.round(value * frac);
+      let pts = base;
+      const parts = [`${base} / ${value} for key points`];
+      const ok = !L.blank[p] && frac >= PASS - 1e-9;
+      if (L.blank[p]) { st.blank++; st.streak = 0; }
+      else if (ok) {
+        st.correct++; st.streak++; st.best = Math.max(st.best, st.streak);
+        if (p === L.firstP) { pts += BONUS.speed; st.speed++; parts.push(`+${BONUS.speed} first to submit`); }
+        if (st.streak >= BONUS.streakFrom) { pts += BONUS.streak; parts.push(`+${BONUS.streak} streak (${st.streak} in a row)`); }
+      } else { st.missed++; st.streak = 0; }
+      if (L.changed[p]) st.changed++;
+      st.points += pts;
+      return { pts, parts, ok };
+    });
+  }
+  G.stats = stats;
+}
+
+// What the players may see right now: answers stay hidden while writing.
 function viewFor() {
   const v = JSON.parse(JSON.stringify(G));
   if (v.phase === "answer") v.answers = v.answers.map((a) => (a ? { submitted: true } : null));
-  if (v.phase === "mark") v.marks = v.marks.map((m) => (m ? { submitted: true } : null));
-  delete v.deadline; delete v.markDeadline;
-  v.remaining = v.phase === "answer" ? G.deadline - Date.now() : v.phase === "mark" ? G.markDeadline - Date.now() : 0;
+  delete v.deadline;
+  v.remaining = v.phase === "answer" ? G.deadline - Date.now() : 0;
   return v;
 }
 
@@ -282,11 +293,10 @@ function broadcast() {
   render();
 }
 
-// Host clock: end a phase when time is up, even if a player never answers or marks.
+// Host clock: end the answer phase when time is up, even if a player never answers.
 setInterval(() => {
   if (!NET.host || !G) return;
-  if (G.phase === "answer" && Date.now() > G.deadline + GRACE_MS) { toMark(); broadcast(); }
-  else if (G.phase === "mark" && Date.now() > G.markDeadline + GRACE_MS) { finishTask(); broadcast(); }
+  if (G.phase === "answer" && Date.now() > G.deadline + GRACE_MS) { finishTask(); broadcast(); }
 }, 250);
 
 // ───────────────────────── RENDERING ─────────────────────────
@@ -301,7 +311,9 @@ function render() {
   const key = v.phase === "lobby" ? "lobby" : v.phase === "final" ? "final" : v.phase + "-" + v.i;
   if (key !== builtKey) {
     builtKey = key;
-    if (v.phase === "answer" || v.phase === "mark") myDeadline = Date.now() + Math.max(0, v.remaining);
+    shownRev = -1;
+    editing = null;
+    if (v.phase === "answer") myDeadline = Date.now() + Math.max(0, v.remaining);
     build(v);
   }
   update(v);
@@ -331,7 +343,6 @@ function build(v) {
   }
 
   $("answerArea").hidden = v.phase !== "answer";
-  $("markArea").hidden = v.phase !== "mark";
   $("resultArea").hidden = v.phase !== "result";
 
   if (v.phase === "answer") {
@@ -342,8 +353,14 @@ function build(v) {
     $("wc").textContent = "0 words";
     setTimeout(() => $("ans").focus(), 50);
   }
-  if (v.phase === "mark") buildMark(v, td);
-  if (v.phase === "result") buildResult(v, td);
+  if (v.phase === "result") {
+    $("resultArea").innerHTML = `<div class="two" id="sides"></div>
+      <div id="proposalBox"></div>
+      <div style="margin-top:12px">${modelHtml(td)}</div>
+      <div class="actions"><span id="readyStatus" class="muted"></span>
+        <button class="primary" id="readyBtn">${v.i + 1 >= v.tasks.length ? "See final results ▶" : "Next task ▶"}</button></div>`;
+    $("readyBtn").onclick = () => { act({ a: "ready" }); $("readyBtn").disabled = true; };
+  }
 }
 
 function answerHtml(text) {
@@ -354,55 +371,56 @@ function modelHtml(td) {
     <div style="margin-top:6px"><b>Key points</b></div><ol style="margin:2px 0 0;padding-left:22px">${td.keys.map((k) => `<li>${esc(k)}</li>`).join("")}</ol></div>`;
 }
 
-function buildMark(v, td) {
-  const box = (p, who, field) => {
-    const text = v.answers[p].text;
-    const blank = !text.trim();
-    const checks = blank ? `<p class="muted">Nothing to mark.</p>` :
-      `<div class="muted" style="margin-top:8px">Tick the key points this answer covers:</div>
-       <ul class="kp">${td.keys.map((k, i) => `<li><label><input type="checkbox" data-f="${field}" data-k="${i}"> ${esc(k)}</label></li>`).join("")}</ul>`;
-    return `<div class="side p${p}"><h3 class="c${p}">${esc(who)}</h3>${answerHtml(text)}${checks}</div>`;
-  };
-  const mine = box(ME, "Your answer", "self");
-  const theirs = box(1 - ME, nameOf(v, 1 - ME) + "’s answer", "opp");
-  $("markArea").innerHTML = `${modelHtml(td)}
-    <h3 style="margin-top:14px">Mark both answers</h3>
-    <div class="two">${ME === 0 ? mine + theirs : theirs + mine}</div>
-    <div class="actions"><span id="markStatus"></span><button class="primary" id="marksBtn">Submit marks</button></div>`;
-  $("marksBtn").onclick = submitMarks;
+// One player's answer on the result screen: auto-marked key points, points, and the correction editor.
+function sideHtml(v, L, td, p) {
+  const r = L.res[p];
+  const opp = 1 - ME;
+  let marks;
+  if (editing === p) {
+    marks = `<div class="muted" style="margin:8px 0 4px">Tick the key points this answer really covers:</div>
+      <ul class="kp">${td.keys.map((k, i) => `<li><label><input type="checkbox" data-k="${i}" ${L.per[p][i] ? "checked" : ""}> ${esc(k)}</label></li>`).join("")}</ul>
+      <div class="actions" style="justify-content:flex-start"><button class="primary small" data-send="${p}">Send to ${esc(nameOf(v, opp))} for approval</button>
+      <button class="small" data-close="1">Cancel</button></div>`;
+  } else {
+    marks = td.keys.map((k, i) => `<div><span class="mk ${L.per[p][i] ? "y" : "n"}">${L.per[p][i] ? "✓" : "✗"}</span>${esc(k)}</div>`).join("");
+  }
+  const verdict = L.blank[p] ? `<span class="verdict bad">No answer</span>` : r.ok ? `<span class="verdict ok">✓ Correct</span>` : `<span class="verdict bad">✗ Not enough</span>`;
+  const how = L.changed[p] ? "marks changed by agreement" : "auto-marked";
+  const canSuggest = !L.blank[p] && editing === null && !v.proposal && !(v.ready[0] && v.ready[1]);
+  return `<div class="side p${p}"><h3 class="c${p}">${esc(nameOf(v, p) + you(p))}</h3>${answerHtml(L.answers[p])}
+    <div style="margin-top:8px">${marks}</div>
+    <div style="margin-top:8px">${verdict} · <b>+${r.pts}</b><br><span class="muted">${r.parts.join(", ")} · ${how}</span></div>
+    ${canSuggest ? `<div style="margin-top:8px"><button class="small" data-edit="${p}">✎ Suggest a correction</button></div>` : ""}</div>`;
 }
 
-function submitMarks() {
-  if (!$("marksBtn") || $("marksBtn").disabled) return;
-  const read = (f) => [...document.querySelectorAll(`#markArea input[data-f="${f}"]`)].reduce((arr, el) => { arr[+el.dataset.k] = el.checked; return arr; }, []);
-  act({ a: "marks", self: read("self"), opp: read("opp") });
-  document.querySelectorAll("#markArea input").forEach((el) => (el.disabled = true));
-  $("marksBtn").disabled = true;
+function drawSides(v) {
+  const L = v.log[v.log.length - 1], td = taskData(L.ref);
+  $("sides").innerHTML = sideHtml(v, L, td, 0) + sideHtml(v, L, td, 1);
 }
 
-function buildResult(v, td) {
-  const L = v.log[v.log.length - 1];
-  const side = (p) => {
-    const r = L.res[p];
-    const marks = td.keys.map((k, i) => {
-      const x = r.per[i];
-      const cls = r.blank || x === 0 ? "n" : x === 1 ? "y" : "h";
-      const sym = r.blank || x === 0 ? "✗" : x === 1 ? "✓" : "½";
-      return `<div><span class="mk ${cls}">${sym}</span>${esc(k)}</div>`;
-    }).join("");
-    const verdict = r.blank ? `<span class="verdict bad">No answer</span>` : r.ok ? `<span class="verdict ok">✓ Correct</span>` : `<span class="verdict bad">✗ Not enough</span>`;
-    const notes = [];
-    if (r.disputes) notes.push(`⚠ ${r.disputes} key point${r.disputes > 1 ? "s" : ""} marked differently (counted as ½)`);
-    if (!r.blank && (!r.selfMarked || !r.oppMarked)) notes.push("only one player marked this answer");
-    return `<div class="side p${p}"><h3 class="c${p}">${esc(nameOf(v, p) + you(p))}</h3>${answerHtml(L.answers[p])}
-      <div style="margin-top:8px">${marks}</div>
-      <div style="margin-top:8px">${verdict} · <b>+${r.pts}</b><br><span class="muted">${r.parts.join(", ")}${notes.length ? "<br>" + notes.join("; ") : ""}</span></div></div>`;
-  };
-  $("resultArea").innerHTML = `<div class="two">${side(0)}${side(1)}</div>
-    <div style="margin-top:12px">${modelHtml(td)}</div>
-    <div class="actions"><span id="readyStatus" class="muted"></span>
-      <button class="primary" id="readyBtn">${v.i + 1 >= v.tasks.length ? "See final results ▶" : "Next task ▶"}</button></div>`;
-  $("readyBtn").onclick = () => { act({ a: "ready" }); $("readyBtn").disabled = true; };
+function drawProposal(v) {
+  const box = $("proposalBox");
+  const pr = v.proposal;
+  let html = "";
+  if (v.notice && Date.now() - v.notice.id < 15000) html += `<p class="muted" style="margin:10px 0 0">${esc(v.notice.text)}</p>`;
+  if (pr) {
+    const L = v.log[v.log.length - 1], td = taskData(L.ref);
+    const whose = pr.target === ME ? "your" : pr.target === pr.by ? "their own" : `${nameOf(v, pr.target)}’s`;
+    const changes = td.keys.map((k, i) => (pr.per[i] !== L.per[pr.target][i]
+      ? `<li>${esc(k)}: <b>${L.per[pr.target][i] ? "✓" : "✗"} → ${pr.per[i] ? "✓" : "✗"}</b></li>` : "")).join("");
+    if (pr.by === ME) {
+      html += `<div class="card" style="border-color:#ca8a04;background:#fefce8">Waiting for ${esc(nameOf(v, 1 - ME))} to accept your correction to ${pr.target === ME ? "your" : esc(nameOf(v, pr.target)) + "’s"} answer:<ul style="margin:6px 0">${changes}</ul>
+        <button class="small" id="cancelProp">Withdraw</button></div>`;
+    } else {
+      html += `<div class="card" style="border-color:#ca8a04;background:#fefce8"><b>${esc(nameOf(v, pr.by))}</b> suggests changing the marks on ${esc(whose)} answer:<ul style="margin:6px 0">${changes}</ul>
+        <span class="muted">The change only counts if you accept.</span>
+        <div class="actions" style="justify-content:flex-start"><button class="primary small" id="acceptProp">Accept</button><button class="small" id="rejectProp">Reject</button></div></div>`;
+    }
+  }
+  box.innerHTML = html;
+  if ($("cancelProp")) $("cancelProp").onclick = () => act({ a: "cancel" });
+  if ($("acceptProp")) $("acceptProp").onclick = () => act({ a: "respond", accept: true });
+  if ($("rejectProp")) $("rejectProp").onclick = () => act({ a: "respond", accept: false });
 }
 
 function update(v) {
@@ -419,30 +437,31 @@ function update(v) {
     if (mine) { $("ans").disabled = true; $("submitBtn").disabled = true; }
     $("answerStatus").innerHTML = (mine ? `<b class="ok">✓ Submitted</b> · ` : "") +
       `<span class="muted">${esc(oppName)} ${theirs ? "has submitted" : "is writing…"}</span>`;
-  } else if (v.phase === "mark" && $("markStatus")) {
-    const mine = v.marks[ME], theirs = v.marks[opp];
-    $("markStatus").innerHTML = (mine ? `<b class="ok">✓ Marks submitted</b> · ` : "") +
-      `<span class="muted">${esc(oppName)} ${theirs ? "has submitted marks" : "is marking…"}</span>`;
-  } else if (v.phase === "result" && $("readyStatus")) {
-    $("readyStatus").textContent = v.ready[opp] ? `${oppName} is ready` : `Waiting for ${oppName}…`;
-    if (v.ready[ME]) $("readyBtn").disabled = true;
+  } else if (v.phase === "result") {
+    const L = v.log[v.log.length - 1];
+    const sig = L.rev + "|" + JSON.stringify(v.proposal) + "|" + (v.ready[0] && v.ready[1]) + "|" + editing;
+    if (sig !== shownRev) { shownRev = sig; drawSides(v); }
+    drawProposal(v);
+    let status = v.ready[opp] ? `${oppName} is ready` : `Waiting for ${oppName}…`;
+    if (v.proposal && v.ready[0] && v.ready[1]) status = "Waiting for the correction to be accepted or rejected…";
+    $("readyStatus").textContent = status;
+    $("readyBtn").disabled = !!v.ready[ME];
   }
 }
 
-// Timer + auto-submit when time runs out, for both players.
+// Timer + auto-submit when time runs out.
 setInterval(() => {
   const phase = G ? G.phase : null;
-  if (phase !== "answer" && phase !== "mark") { $("timeLeft").textContent = ""; $("timerFill").style.width = "0%"; return; }
+  if (phase !== "answer") { $("timeLeft").textContent = ""; $("timerFill").style.width = "0%"; return; }
   const left = Math.max(0, (myDeadline - Date.now()) / 1000);
   $("timerFill").style.width = Math.min(100, (100 * left) / (G.limit || 1)) + "%";
   $("timer").classList.toggle("low", left <= 10);
   const secs = Math.ceil(left);
-  $("timeLeft").textContent = (phase === "mark" ? "Marking · " : "") + `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")} left`;
-  const key = phase + "-" + G.i;
+  $("timeLeft").textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")} left`;
+  const key = "answer-" + G.i;
   if (left <= 0 && autoSent !== key) {
     const view = currentView();
-    if (phase === "answer" && !view.answers[ME]) { autoSent = key; submitAnswer(); }
-    if (phase === "mark" && !view.marks[ME]) { autoSent = key; submitMarks(); }
+    if (!view.answers[ME]) { autoSent = key; submitAnswer(); }
   }
 }, 250);
 
@@ -452,6 +471,21 @@ function submitAnswer() {
   $("ans").disabled = true;
   $("submitBtn").disabled = true;
 }
+
+// Correction editor buttons (inside the redrawn result area).
+document.addEventListener("click", (e) => {
+  const t = e.target;
+  if (!G || G.phase !== "result") return;
+  if (t.dataset.edit !== undefined) { editing = +t.dataset.edit; render(); }
+  else if (t.dataset.close !== undefined) { editing = null; render(); }
+  else if (t.dataset.send !== undefined) {
+    const target = +t.dataset.send;
+    const per = [...document.querySelectorAll("#sides input[data-k]")].reduce((arr, el) => { arr[+el.dataset.k] = el.checked ? 1 : 0; return arr; }, []);
+    editing = null;
+    act({ a: "propose", target, per });
+    render();
+  }
+});
 
 // ───────── lobby ─────────
 function buildLobby(v) {
@@ -525,16 +559,18 @@ function buildFinal(v) {
   $("winner").innerHTML = d.w < 0 ? "🤝 It’s a draw!" : `🏆 <span class="c${d.w}">${esc(nameOf(v, d.w))}</span> wins!`;
   $("winReason").textContent = d.reason.charAt(0).toUpperCase() + d.reason.slice(1);
   for (const p of [0, 1]) $("fName" + p).textContent = nameOf(v, p) + you(p);
-  const rows = [["Points", "points"], ["Correct tasks (more than half the points)", "correct"], ["Not enough", "missed"], ["No answer", "blank"],
-    ["“First to submit” bonuses", "speed"], ["Best streak", "best"], ["Key points marked differently", "disputes"]];
+  const rows = [["Points", "points"], ["Correct tasks (at least half the key points)", "correct"], ["Not enough", "missed"], ["No answer", "blank"],
+    ["“First to submit” bonuses", "speed"], ["Best streak", "best"], ["Marks changed by agreement", "changed"]];
   $("statsBody").innerHTML = rows.map(([lab, k]) =>
     `<tr><td>${lab}</td><td class="num"><b>${v.stats[0][k]}</b></td><td class="num"><b>${v.stats[1][k]}</b></td></tr>`).join("");
   $("againBtn").hidden = !NET.host;
   $("finalMsg").textContent = NET.host ? "" : "The room creator can start another match.";
   $("reviewBody").innerHTML = v.log.map((L, i) => {
     const td = taskData(L.ref);
-    const head = L.ref.t === "vocab" ? `Vietnamese for: <b>${esc(td.q)}</b>` : L.ref.t === "word" ? `Explain: <b>${esc(td.q)}</b> (Para ${esc(td.p)})` : L.ref.t === "comp" ? esc(td.q) : `Summarise Unit ${L.ref.u}: ${esc(UNITS[L.ref.u].title)}`;
-    const cell = (p) => `<div class="side p${p}"><b class="c${p}">${esc(nameOf(v, p))}</b> — ${L.res[p].blank ? "no answer" : L.res[p].ok ? "✓" : "✗"} <b>+${L.res[p].pts}</b>${answerHtml(L.answers[p])}</div>`;
+    const head = L.ref.t === "vocab" ? `Vietnamese for: <b>${esc(td.q)}</b>` : L.ref.t === "word" ? `Explain: <b>${esc(td.q)}</b> (Para ${esc(td.p)})`
+      : L.ref.t === "comp" ? esc(td.q) : `Summarise Unit ${L.ref.u}: ${esc(UNITS[L.ref.u].title)}`;
+    const cell = (p) => `<div class="side p${p}"><b class="c${p}">${esc(nameOf(v, p))}</b> — ${L.blank[p] ? "no answer" : L.res[p].ok ? "✓" : "✗"} <b>+${L.res[p].pts}</b>
+      <span class="muted">(${L.per[p].map((x) => (x ? "✓" : "✗")).join(" ")}${L.changed[p] ? ", changed by agreement" : ""})</span>${answerHtml(L.answers[p])}</div>`;
     return `<div class="task"><div class="muted" style="font-size:.85rem">${i + 1}. Unit ${L.ref.u} · ${esc(TASK_TYPES[L.ref.t].label)}</div>
       <div style="margin:2px 0 8px">${head}</div><div class="two">${cell(0)}${cell(1)}</div>
       <div class="muted" style="margin-top:6px"><b>Model:</b> ${esc(td.model)}</div></div>`;

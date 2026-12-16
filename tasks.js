@@ -395,7 +395,7 @@ const UNITS = {
     words: [],
     comp: [
       { q: "According to the article, what makes the current crisis facing the UN feel more “calamitous” than previous ones?", p: "1–5",
-        model: "Trump’s return means America — long the essential ingredient of global governance — is turning against the UN and starving it of funds, while the Security Council is deadlocked and big powers flout the charter.",
+        model: "Trump’s return means America — long the essential ingredient of global governance — is turning against the UN and starving it of funds, while the Security Council is deadlocked and big powers flout the charter. The UN’s very future is now at stake.",
         keys: ["America, the UN’s essential backer, is turning against / defunding it", "deadlocked Security Council; charter flouted", "its very future is at stake"] },
       { q: "What specific budgetary actions has the Trump administration taken that directly affect UN funding?", p: "3, 9",
         model: "It has not paid its 2025 dues, its 2026 budget request “pauses” almost all payments to the UN, it has slashed foreign aid that went through UN humanitarian agencies, and it stopped funding UNRWA.",
@@ -582,7 +582,7 @@ const UNITS = {
         keys: ["preferred sales / licences", "supports independence, less vulnerability", "multilateral donations over bilateral"] },
       { q: "What proved Vietnam’s increasingly emerging position in ASEAN during the Covid-19?", p: "21–22",
         model: "As the largest trading partner of both China and the US within ASEAN, Vietnam attracted every source country; it became ASEAN’s most diversified recipient and received more donations than bigger states (more bilateral donations than Indonesia, more US COVAX doses than the Philippines).",
-        keys: ["largest trading partner of both the US and China in ASEAN", "every source country eager; most diversified recipient", "more donations than bigger states (Indonesia, the Philippines)"] },
+        keys: ["largest trading partner of both the US and China in ASEAN", "every source country was eager to engage it", "most diversified recipient; more donations than bigger states"] },
       { q: "How did Vietnam flexibly take advantage of vaccine diplomacy?", p: "21–24",
         model: "It diversified purchases and donations, hosted the most foreign vaccine licensees in ASEAN, learned mRNA techniques from the WHO hub, and engaged both Western and Eastern firms — building vaccine sovereignty and possibly becoming ASEAN’s vaccine hub.",
         keys: ["diversified sources", "licensing and mRNA technology transfer", "aim: sovereignty / regional hub"] },

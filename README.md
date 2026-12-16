@@ -11,12 +11,18 @@ Two players (or two teams) on **two computers** answer the same worksheet tasks 
 2. Player 2 opens the page on their own computer, types a name, enters the code and clicks **Join**.
 3. The room creator picks the units, how many tasks of each kind, the time per task and the winner rule, then clicks **Start match**.
 
+| Time setting | Vocabulary | Expression | Comprehension question | Summary |
+|---|---|---|---|---|
+| Short | 30 s | 1 min | 3 min | 10 min |
+| **Normal** (default) | 45 s | 1.5 min | **5 min** | **15 min** |
+| Long | 1 min | 2.5 min | 7 min | 20 min |
+
 Tasks follow the **Guide to Study** in each unit, in the same order:
 
 - *(optional)* **Vocabulary (EN → VI)**: give the Vietnamese equivalent
 - **I. Words and expressions**: explain the meaning, as used in the article
 - **II. Comprehension questions**: answer in your own words
-- **III. Summary** *(optional final task)*: summarise the article in a short paragraph
+- **III. Summary** *(optional final task)*: summarise the article in a paragraph of about 250 words
 
 For each task, both players type an answer before the timer ends. Whatever is typed when time runs out is submitted automatically. Then the game **marks both answers automatically**: the model answer is split into **key points**, and an answer earns a key point when it contains that point's key words or close synonyms. Both players are marked by exactly the same rules.
 

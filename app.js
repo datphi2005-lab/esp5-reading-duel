@@ -7,9 +7,9 @@ const PREFIX = "esp5duel-v1-";
 const APP_VERSION = 3;     // bump together with the ?v= in index.html when the match protocol changes
 const VERSION_MSG = "You and your opponent have different versions of the game open. Both of you: reload the page (Ctrl+Shift+R on Windows, Cmd+Shift+R on Mac), then create / join the room again.";
 const TIMES = {
-  short: { vocab: 30, word: 60, comp: 120, summary: 240 },
-  normal: { vocab: 45, word: 90, comp: 180, summary: 360 },
-  long: { vocab: 60, word: 150, comp: 300, summary: 600 }
+  short: { vocab: 30, word: 60, comp: 180, summary: 600 },     // question 3 min, summary 10 min
+  normal: { vocab: 45, word: 90, comp: 300, summary: 900 },    // question 5 min, summary 15 min
+  long: { vocab: 60, word: 150, comp: 420, summary: 1200 }     // question 7 min, summary 20 min
 };
 const GRACE_MS = 2500;     // wait for a late auto-submitted answer from the other computer
 const BONUS = { speed: 25, streak: 25, streakFrom: 3 };
@@ -354,7 +354,7 @@ function build(v) {
     $("instr").textContent = "Answer the following question in your own words.";
     $("item").textContent = td.q;
   } else {
-    $("instr").textContent = "Summarise the article in a short paragraph (about 80–120 words) covering its main ideas.";
+    $("instr").textContent = "Summarise the article in a paragraph of about 250 words, covering its main ideas.";
     $("item").innerHTML = `Unit ${ref.u}: <span class="expr">${esc(U.title)}</span>`;
   }
 
@@ -364,7 +364,7 @@ function build(v) {
   if (v.phase === "answer") {
     $("ans").value = "";
     $("ans").disabled = false;
-    $("ans").rows = ref.t === "summary" ? 9 : ref.t === "comp" ? 6 : ref.t === "vocab" ? 2 : 3;
+    $("ans").rows = ref.t === "summary" ? 14 : ref.t === "comp" ? 7 : ref.t === "vocab" ? 2 : 3;
     $("submitBtn").disabled = false;
     $("wc").textContent = "0 words";
     setTimeout(() => $("ans").focus(), 50);

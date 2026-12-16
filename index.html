@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ESP V Reading Duel</title>
+<style>
+  :root {
+    --p1: #2563eb; --p1-bg: #eff6ff;
+    --p2: #dc4c10; --p2-bg: #fff4ed;
+    --ok: #15803d; --ok-bg: #dcfce7;
+    --bad: #b91c1c; --bad-bg: #fee2e2;
+    --line: #d4d4d8; --muted: #52525b; --bg: #fafafa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #18181b; background: var(--bg); }
+  main { max-width: 1100px; margin: 0 auto; padding: 16px; }
+  h1 { margin: 0 0 4px; font-size: 1.6rem; }
+  h2 { font-size: 1.1rem; margin: 0 0 8px; }
+  .muted { color: var(--muted); }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin: 12px 0; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: #fff; padding: 8px 14px; }
+  button:disabled { cursor: default; opacity: .55; }
+  .primary { background: #18181b; color: #fff; border-color: #18181b; font-weight: 600; padding: 10px 20px; }
+  .small { padding: 3px 10px; font-size: .85rem; }
+  input[type=text], select { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; width: 100%; }
+  label { display: block; }
+  .row { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .p1 { color: var(--p1); } .p2 { color: var(--p2); }
+
+  /* setup */
+  .units { display: grid; gap: 4px 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+  .units label, .types label { display: flex; gap: 8px; align-items: baseline; }
+  .types { display: flex; flex-wrap: wrap; gap: 6px 20px; }
+  .rules { margin: 0; padding-left: 20px; }
+  .rules li { margin: 2px 0; }
+  kbd { font: 600 .85em ui-monospace, monospace; border: 1px solid #a1a1aa; border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; background: #fff; }
+
+  /* game */
+  .scorebar { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; }
+  .score { border-radius: 10px; padding: 8px 12px; }
+  .score.s1 { background: var(--p1-bg); border: 2px solid var(--p1); }
+  .score.s2 { background: var(--p2-bg); border: 2px solid var(--p2); text-align: right; }
+  .score .name { font-weight: 700; font-size: 1.05rem; overflow-wrap: anywhere; }
+  .score .pts { font-size: 1.7rem; font-weight: 800; line-height: 1.1; }
+  .score .sub { font-size: .85rem; color: var(--muted); }
+  .center { text-align: center; }
+  .tasknum { font-weight: 700; }
+  .timer { width: 100%; height: 10px; background: #e4e4e7; border-radius: 5px; overflow: hidden; margin-top: 8px; }
+  .timer > div { height: 100%; width: 100%; background: #16a34a; transition: width .1s linear; }
+  .timer.low > div { background: #dc2626; }
+  .meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: .85rem; }
+  .tag { background: #f4f4f5; border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; }
+  .tag.final { background: #fef08a; border-color: #ca8a04; font-weight: 700; }
+  .prompt { font-size: 1.25rem; font-weight: 600; margin: 10px 0 12px; }
+  .prompt q { quotes: none; font-style: italic; background: #fef9c3; padding: 0 4px; border-radius: 4px; }
+  .opts { list-style: none; padding: 0; margin: 0; display: grid; gap: 8px; }
+  .opts li { border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; display: flex; gap: 10px; align-items: flex-start; font-size: 1.05rem; }
+  .opts .L { font-weight: 800; min-width: 1.2em; }
+  .opts .txt { flex: 1; }
+  .opts li.correct { background: var(--ok-bg); border-color: var(--ok); }
+  .opts li.wrongpick { background: var(--bad-bg); border-color: var(--bad); }
+  .chip { font-size: .75rem; font-weight: 700; color: #fff; border-radius: 4px; padding: 1px 6px; white-space: nowrap; align-self: center; }
+  .chip.c1 { background: var(--p1); } .chip.c2 { background: var(--p2); }
+  .panels { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .panel { border-radius: 10px; padding: 10px; }
+  .panel.pp1 { background: var(--p1-bg); border: 2px solid var(--p1); }
+  .panel.pp2 { background: var(--p2-bg); border: 2px solid var(--p2); }
+  .panel .who { font-weight: 700; margin-bottom: 6px; overflow-wrap: anywhere; }
+  .btns { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .btns button { font-size: 1.3rem; font-weight: 800; padding: 14px 0; touch-action: manipulation; }
+  .pp1 .btns button { border-color: var(--p1); color: var(--p1); }
+  .pp2 .btns button { border-color: var(--p2); color: var(--p2); }
+  .btns button small { display: block; font-size: .7rem; font-weight: 500; color: var(--muted); }
+  .status { min-height: 2.6em; margin-top: 8px; font-size: .95rem; }
+  .status .big { font-weight: 800; font-size: 1.15rem; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); }
+  .explain { background: #f4f4f5; border-radius: 8px; padding: 8px 12px; margin-top: 10px; }
+  .nextrow { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+
+  /* results */
+  .winner { font-size: 1.8rem; font-weight: 800; margin: 0; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { font-size: .85rem; color: var(--muted); font-weight: 600; }
+  td.num, th.num { text-align: right; }
+  .review td { font-size: .92rem; }
+
+  [hidden] { display: none !important; }
+  @media (max-width: 640px) {
+    .panels { grid-template-columns: 1fr; }
+    .scorebar { grid-template-columns: 1fr 1fr; }
+    .scorebar .center { grid-column: 1 / -1; order: -1; }
+    .prompt { font-size: 1.1rem; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+  <!-- ───────── SETUP ───────── -->
+  <section id="setup">
+    <h1>ESP V Reading Duel</h1>
+    <p class="muted" style="margin-top:0">1v1 quiz on <em>English Reading for International Relations – Advanced</em> (Units 1–12). Two players or two teams answer the same task at the same time.</p>
+
+    <div class="card">
+      <h2>Players</h2>
+      <div class="row">
+        <label><span class="p1"><b>Player / Team 1</b></span> — keys <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> <kbd>F</kbd>
+          <input type="text" id="name1" maxlength="30" placeholder="Player 1"></label>
+        <label><span class="p2"><b>Player / Team 2</b></span> — keys <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd> <kbd>;</kbd>
+          <input type="text" id="name2" maxlength="30" placeholder="Player 2"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Units <button class="small" id="allUnits">All</button> <button class="small" id="noUnits">None</button></h2>
+      <div class="units" id="units"></div>
+    </div>
+
+    <div class="card">
+      <h2>Task types</h2>
+      <div class="types" id="types"></div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <label>Tasks per match
+          <select id="count"><option>10</option><option selected>15</option><option>20</option><option>30</option></select></label>
+        <label>Seconds per task
+          <select id="secs"><option>10</option><option>15</option><option selected>20</option><option>30</option><option>45</option></select></label>
+        <label>Winner is decided by
+          <select id="winRule">
+            <option value="correct" selected>Most correct tasks (points break a tie)</option>
+            <option value="points">Most points (correct tasks break a tie)</option>
+          </select></label>
+      </div>
+      <p id="poolInfo" class="muted" style="margin:10px 0 0"></p>
+    </div>
+
+    <p><button class="primary" id="startBtn">Start match ▶</button></p>
+
+    <div class="card">
+      <h2>How to play</h2>
+      <ul class="rules">
+        <li>Each task shows one question with four options (A–D). Both sides answer at the same time, on the same screen.</li>
+        <li>Answer with your keys (Player 1: <kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd> = A B C D · Player 2: <kbd>J</kbd><kbd>K</kbd><kbd>L</kbd><kbd>;</kbd> = A B C D) or tap your own coloured buttons.</li>
+        <li>Your first answer is locked and hidden from your opponent until both have answered or time runs out.</li>
+        <li>After the reveal, press <kbd>Enter</kbd> or <kbd>Space</kbd> (or click Next) for the next task.</li>
+      </ul>
+      <h2 style="margin-top:12px">Scoring</h2>
+      <ul class="rules">
+        <li><b>Correct answer: +100</b></li>
+        <li><b>First correct: +50</b> — the faster of the correct answers gets the speed bonus (if only one of you is right, you get it).</li>
+        <li><b>Streak: +25</b> for every correct answer from your 3rd in a row onwards. A wrong answer or no answer resets the streak.</li>
+        <li><b>Wrong answer: −25</b> (no answer: 0) — so guessing blindly to be fast is risky.</li>
+        <li><b>Final ×2:</b> the last 3 tasks of a match are worth double, penalties included.</li>
+        <li><b>Winner:</b> by default the side with the most correct tasks wins; if tied, the higher points total wins. You can switch the rule above.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ───────── GAME ───────── -->
+  <section id="game" hidden>
+    <div class="scorebar">
+      <div class="score s1"><div class="name" id="sName1"></div><div class="pts" id="sPts1">0</div><div class="sub" id="sSub1"></div></div>
+      <div class="center"><div class="tasknum" id="taskNum"></div><div class="muted" id="timeLeft"></div></div>
+      <div class="score s2"><div class="name" id="sName2"></div><div class="pts" id="sPts2">0</div><div class="sub" id="sSub2"></div></div>
+    </div>
+    <div class="timer" id="timer"><div id="timerFill"></div></div>
+
+    <div class="card">
+      <div class="meta" id="meta"></div>
+      <div class="prompt" id="prompt"></div>
+      <ul class="opts" id="opts"></ul>
+      <div class="explain" id="explain" hidden></div>
+      <div class="nextrow">
+        <button id="quitBtn" class="small">Quit match</button>
+        <button id="nextBtn" class="primary" hidden>Next task ▶</button>
+      </div>
+    </div>
+
+    <div class="panels">
+      <div class="panel pp1"><div class="who p1" id="pName1"></div><div class="btns" id="btns1"></div><div class="status" id="status1"></div></div>
+      <div class="panel pp2"><div class="who p2" id="pName2"></div><div class="btns" id="btns2"></div><div class="status" id="status2"></div></div>
+    </div>
+  </section>
+
+  <!-- ───────── RESULTS ───────── -->
+  <section id="results" hidden>
+    <div class="card center">
+      <p class="winner" id="winner"></p>
+      <p class="muted" id="winReason" style="margin:4px 0 0"></p>
+    </div>
+    <div class="card">
+      <table>
+        <thead><tr><th></th><th class="num p1" id="rName1"></th><th class="num p2" id="rName2"></th></tr></thead>
+        <tbody id="statsBody"></tbody>
+      </table>
+    </div>
+    <p><button class="primary" id="rematchBtn">Rematch (new questions) ▶</button> <button id="setupBtn">Change setup</button></p>
+    <div class="card">
+      <h2>Task review</h2>
+      <table class="review">
+        <thead><tr><th>#</th><th>Task</th><th>Correct answer</th><th class="p1" id="rvName1"></th><th class="p2" id="rvName2"></th></tr></thead>
+        <tbody id="reviewBody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <p class="muted" style="font-size:.8rem">Questions are written from the ESP V course units (articles from The Economist, Asia Times, Foreign Policy, Geopolitics and Foreign Affairs). Edit <code>questions.js</code> to add your own.</p>
+</main>
+<script src="questions.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

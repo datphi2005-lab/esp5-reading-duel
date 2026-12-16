@@ -30,6 +30,13 @@ For each task, both players type an answer before the timer ends. Whatever is ty
 
 The articles are not shown in the game, so have your unit texts open.
 
+## Reviewing answers
+
+At the end of a match, the results page lists every task with both answers, which key points each answer got, the points, any agreed corrections and the model answer.
+
+- **Past matches:** every finished match is saved on each player's computer (in the browser) and listed on the home page. Click **Review** to open it again any time.
+- **Print / save as PDF** and **Download review** (a single HTML file you can open or send to classmates) are on the review page.
+
 ## Scoring
 
 | | Points |

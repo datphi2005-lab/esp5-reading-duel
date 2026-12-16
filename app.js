@@ -240,7 +240,7 @@ function startMatch() {
                  ...shuffle(comps).slice(0, st.nComp).sort(byOrder)];
   if (st.summary && st.units.length) tasks.push({ t: "summary", u: st.units[Math.floor(Math.random() * st.units.length)] });
   if (!tasks.length) return;
-  Object.assign(G, { tasks, i: -1, stats: [newStats(), newStats()], log: [] });
+  Object.assign(G, { tasks, i: -1, stats: [newStats(), newStats()], log: [], matchId: `${Date.now()}-${NET.code}`, startedAt: Date.now() });
   nextTask();
 }
 
@@ -315,7 +315,10 @@ setInterval(() => {
 }, 250);
 
 // ───────────────────────── RENDERING ─────────────────────────
-function showSection(id) { for (const s of ["home", "lobby", "play", "final"]) $(s).hidden = s !== id; }
+function showSection(id) {
+  for (const s of ["home", "lobby", "play", "final"]) $(s).hidden = s !== id;
+  if (id === "home") renderHistory();
+}
 function nameOf(v, p) { return v.players[p] ? v.players[p].name : "…"; }
 function you(p) { return p === ME ? " (you)" : ""; }
 function currentView() { return G ? (NET.host ? viewFor() : G) : null; }
@@ -568,29 +571,117 @@ function decide(v) {
   return { w: -1, reason: `same ${label[order[0]]} and same ${label[order[1]]}` };
 }
 
-function buildFinal(v) {
-  showSection("final");
-  window.scrollTo(0, 0);
-  const d = decide(v);
-  $("winner").innerHTML = d.w < 0 ? "🤝 It’s a draw!" : `🏆 <span class="c${d.w}">${esc(nameOf(v, d.w))}</span> wins!`;
-  $("winReason").textContent = d.reason.charAt(0).toUpperCase() + d.reason.slice(1);
-  for (const p of [0, 1]) $("fName" + p).textContent = nameOf(v, p) + you(p);
+// ───────── review (end of match, and past matches saved on this computer) ─────────
+const HISTORY_KEY = "esp5-duel-history";
+let currentReview = null;   // the match shown on the review screen
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); } catch (e) { return []; }
+}
+function saveHistory(list) {
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list.slice(0, 40))); } catch (e) { /* storage full: keep going */ }
+}
+function recordFrom(v) {
+  return { id: v.matchId || String(Date.now()), date: v.startedAt || Date.now(), players: v.players, settings: v.settings,
+           stats: v.stats, log: v.log, me: ME };
+}
+function saveMatch(rec) {
+  const list = loadHistory().filter((r) => r.id !== rec.id);
+  list.unshift(rec);
+  saveHistory(list);
+}
+
+function fmtDate(t) {
+  const d = new Date(t);
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) + ", " +
+    d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+}
+
+function reviewHtml(rec) {
+  const name = (p) => (rec.players[p] ? rec.players[p].name : "…");
+  return rec.log.map((L, i) => {
+    const td = taskData(L.ref);
+    const head = L.ref.t === "vocab" ? `Give the Vietnamese equivalent of: <b>${esc(td.q)}</b>`
+      : L.ref.t === "word" ? `Explain the meaning of: <b>${esc(td.q)}</b> (${td.p === "title" ? "title" : "Para " + esc(td.p)})`
+      : L.ref.t === "comp" ? `<b>${esc(td.q)}</b>` : `Summarise the article: <b>${esc(UNITS[L.ref.u].title)}</b>`;
+    const cell = (p) => {
+      const r = L.res[p];
+      const verdict = L.blank[p] ? `<span class="bad">No answer</span>` : r.ok ? `<span class="ok">✓ Correct</span>` : `<span class="bad">✗ Not enough</span>`;
+      const marks = td.keys.map((k, j) => `<div><span class="mk ${L.per[p][j] ? "y" : "n"}">${L.per[p][j] ? "✓" : "✗"}</span>${esc(k)}</div>`).join("");
+      return `<div class="side p${p}"><h3 class="c${p}">${esc(name(p))}${p === rec.me ? " (you)" : ""}</h3>${answerHtml(L.answers[p])}
+        <div style="margin-top:8px">${marks}</div>
+        <div style="margin-top:6px"><b>${verdict} · +${r.pts}</b> <span class="muted">${esc(r.parts.join(", "))}${L.changed[p] ? " · marks changed by agreement" : ""}</span></div></div>`;
+    };
+    return `<div class="task"><div class="muted" style="font-size:.85rem">Task ${i + 1} · Unit ${L.ref.u} · ${esc(TASK_TYPES[L.ref.t].label)}</div>
+      <div style="margin:2px 0 8px">${head}</div><div class="two">${cell(0)}${cell(1)}</div>
+      <div style="margin-top:8px">${modelHtml(td)}</div></div>`;
+  }).join("");
+}
+
+function statsTableHtml(rec) {
   const rows = [["Points", "points"], ["Correct tasks (at least half the key points)", "correct"], ["Not enough", "missed"], ["No answer", "blank"],
     ["“First to submit” bonuses", "speed"], ["Best streak", "best"], ["Marks changed by agreement", "changed"]];
-  $("statsBody").innerHTML = rows.map(([lab, k]) =>
-    `<tr><td>${lab}</td><td class="num"><b>${v.stats[0][k]}</b></td><td class="num"><b>${v.stats[1][k]}</b></td></tr>`).join("");
-  $("againBtn").hidden = !NET.host;
-  $("finalMsg").textContent = NET.host ? "" : "The room creator can start another match.";
-  $("reviewBody").innerHTML = v.log.map((L, i) => {
-    const td = taskData(L.ref);
-    const head = L.ref.t === "vocab" ? `Vietnamese for: <b>${esc(td.q)}</b>` : L.ref.t === "word" ? `Explain: <b>${esc(td.q)}</b> (Para ${esc(td.p)})`
-      : L.ref.t === "comp" ? esc(td.q) : `Summarise Unit ${L.ref.u}: ${esc(UNITS[L.ref.u].title)}`;
-    const cell = (p) => `<div class="side p${p}"><b class="c${p}">${esc(nameOf(v, p))}</b> — ${L.blank[p] ? "no answer" : L.res[p].ok ? "✓" : "✗"} <b>+${L.res[p].pts}</b>
-      <span class="muted">(${L.per[p].map((x) => (x ? "✓" : "✗")).join(" ")}${L.changed[p] ? ", changed by agreement" : ""})</span>${answerHtml(L.answers[p])}</div>`;
-    return `<div class="task"><div class="muted" style="font-size:.85rem">${i + 1}. Unit ${L.ref.u} · ${esc(TASK_TYPES[L.ref.t].label)}</div>
-      <div style="margin:2px 0 8px">${head}</div><div class="two">${cell(0)}${cell(1)}</div>
-      <div class="muted" style="margin-top:6px"><b>Model:</b> ${esc(td.model)}</div></div>`;
+  return rows.map(([lab, k]) => `<tr><td>${lab}</td><td class="num"><b>${rec.stats[0][k]}</b></td><td class="num"><b>${rec.stats[1][k]}</b></td></tr>`).join("");
+}
+
+// live = the match that just ended in this room; otherwise a past match opened from the home page
+function showReview(rec, live) {
+  currentReview = rec;
+  showSection("final");
+  window.scrollTo(0, 0);
+  const name = (p) => (rec.players[p] ? rec.players[p].name : "…");
+  const d = decide(rec);
+  $("winner").innerHTML = d.w < 0 ? "🤝 It’s a draw!" : `🏆 <span class="c${d.w}">${esc(name(d.w))}</span> wins!`;
+  $("winReason").textContent = d.reason.charAt(0).toUpperCase() + d.reason.slice(1);
+  $("matchInfo").textContent = `${fmtDate(rec.date)} · ${rec.log.length} task${rec.log.length === 1 ? "" : "s"} · ${[...new Set(rec.log.map((L) => "Unit " + L.ref.u))].join(", ")}`;
+  for (const p of [0, 1]) $("fName" + p).textContent = name(p) + (p === rec.me ? " (you)" : "");
+  $("statsBody").innerHTML = statsTableHtml(rec);
+  $("reviewBody").innerHTML = reviewHtml(rec);
+  $("againBtn").hidden = !(live && NET.host);
+  $("homeBtn").hidden = !live;
+  $("backBtn").hidden = live;
+  $("finalMsg").textContent = live ? (NET.host ? "" : "The room creator can start another match.") + " This review is saved on this computer under Past matches." : "";
+}
+
+function buildFinal(v) {
+  const rec = recordFrom(v);
+  saveMatch(rec);
+  showReview(rec, true);
+}
+
+function renderHistory() {
+  const list = loadHistory();
+  $("historyCard").hidden = !list.length;
+  $("historyList").innerHTML = list.map((r) => {
+    const d = decide(r), name = (p) => (r.players[p] ? r.players[p].name : "…");
+    const result = d.w < 0 ? "draw" : `${name(d.w)} won`;
+    return `<div class="histrow"><div><b>${esc(name(0))}</b> vs <b>${esc(name(1))}</b> — ${esc(result)}
+        <span class="muted">(${r.stats[0].correct}–${r.stats[1].correct} correct, ${r.stats[0].points}–${r.stats[1].points} pts)</span><br>
+        <span class="muted" style="font-size:.85rem">${fmtDate(r.date)} · ${r.log.length} tasks · ${[...new Set(r.log.map((L) => "Unit " + L.ref.u))].join(", ")}</span></div>
+      <div class="inline" style="flex:none"><button class="small" data-review="${esc(r.id)}">Review</button><button class="small" data-delete="${esc(r.id)}">Delete</button></div></div>`;
   }).join("");
+}
+
+function downloadReview() {
+  const rec = currentReview;
+  if (!rec) return;
+  const name = (p) => (rec.players[p] ? rec.players[p].name : "Player");
+  const d = decide(rec);
+  const css = document.querySelector("style").textContent;
+  const html = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Review: ${esc(name(0))} vs ${esc(name(1))}</title><style>${css}</style></head><body><main>
+<h1>ESP V Reading Duel — review</h1>
+<p class="muted">${esc(fmtDate(rec.date))} · ${esc(name(0))} vs ${esc(name(1))} · ${d.w < 0 ? "Draw" : esc(name(d.w)) + " won"} (${esc(d.reason)})</p>
+<div class="card"><table><thead><tr><th></th><th class="num c0">${esc(name(0))}</th><th class="num c1">${esc(name(1))}</th></tr></thead><tbody>${statsTableHtml(rec)}</tbody></table></div>
+<div class="card review">${reviewHtml(rec)}</div></main></body></html>`;
+  const blob = new Blob([html], { type: "text/html" });
+  const a = document.createElement("a");
+  const safe = (s) => s.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "");
+  a.href = URL.createObjectURL(blob);
+  a.download = `ESP5-duel-${new Date(rec.date).toISOString().slice(0, 10)}-${safe(name(0))}-vs-${safe(name(1))}.html`;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
 // ───────────────────────── WIRING ─────────────────────────
@@ -608,6 +699,15 @@ $("againBtn").onclick = () => act({ a: "again" });
 $("leaveBtn").onclick = () => { if (confirm("Leave this room?")) goHome(); };
 $("homeBtn").onclick = () => { if (confirm("Leave this room?")) goHome(); };
 $("bannerBtn").onclick = goHome;
+$("backBtn").onclick = () => { currentReview = null; showSection("home"); };
+$("printBtn").onclick = () => window.print();
+$("downloadBtn").onclick = downloadReview;
+$("historyList").addEventListener("click", (e) => {
+  const id = e.target.dataset.review || e.target.dataset.delete;
+  if (!id) return;
+  if (e.target.dataset.review) { const rec = loadHistory().find((r) => r.id === id); if (rec) showReview(rec, false); }
+  else if (confirm("Delete this saved match?")) { saveHistory(loadHistory().filter((r) => r.id !== id)); renderHistory(); }
+});
 $("copyBtn").onclick = () => { navigator.clipboard && navigator.clipboard.writeText($("roomLink").value); $("copyBtn").textContent = "Copied"; setTimeout(() => ($("copyBtn").textContent = "Copy"), 1500); };
 $("allUnits").onclick = () => { document.querySelectorAll("#unitBoxes input").forEach((el) => (el.checked = true)); act({ a: "settings", settings: readSettingsForm() }); };
 $("noUnits").onclick = () => { document.querySelectorAll("#unitBoxes input").forEach((el) => (el.checked = false)); act({ a: "settings", settings: readSettingsForm() }); };

@@ -93,6 +93,14 @@
   .review .task { margin: 0 0 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
   .review .task:last-child { border-bottom: 0; }
 
+  .histrow { display: flex; justify-content: space-between; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .histrow:last-child { border-bottom: 0; }
+  @media print {
+    body { background: #fff; }
+    #banner, .noprint, main > p.muted { display: none !important; }
+    .card, .task, .side { break-inside: avoid; }
+  }
+
   [hidden] { display: none !important; }
   @media (max-width: 680px) {
     .two { grid-template-columns: 1fr; }
@@ -129,6 +137,11 @@
       </div>
     </div>
     <p id="homeMsg" class="msg"></p>
+
+    <div class="card" id="historyCard" hidden>
+      <h2>Past matches <span class="muted" style="font-weight:400;font-size:.9rem">(saved on this computer — open one to review every answer)</span></h2>
+      <div id="historyList"></div>
+    </div>
 
     <div class="card">
       <h2>How a match works</h2>
@@ -229,6 +242,7 @@
     <div class="card center">
       <p class="winner" id="winner"></p>
       <p class="muted" id="winReason" style="margin:4px 0 0"></p>
+      <p class="muted" id="matchInfo" style="margin:4px 0 0;font-size:.85rem"></p>
     </div>
     <div class="card">
       <table>
@@ -236,13 +250,16 @@
         <tbody id="statsBody"></tbody>
       </table>
     </div>
-    <div class="actions" style="justify-content:flex-start">
+    <div class="actions noprint" style="justify-content:flex-start">
       <button class="primary" id="againBtn">Play again (back to room) ▶</button>
+      <button id="backBtn">◀ Back to home</button>
+      <button id="printBtn">Print / save as PDF</button>
+      <button id="downloadBtn">Download review</button>
       <span id="finalMsg" class="muted"></span>
-      <button id="homeBtn" class="small" style="margin-left:auto">Leave</button>
+      <button id="homeBtn" class="small" style="margin-left:auto">Leave room</button>
     </div>
     <div class="card review">
-      <h2>Review</h2>
+      <h2>Review: every answer</h2>
       <div id="reviewBody"></div>
     </div>
   </section>
@@ -251,8 +268,8 @@
 </main>
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <!-- Bump ?v= whenever these files change, so browsers never mix an old cached script with a new page. -->
-<script src="tasks.js?v=4"></script>
-<script src="marking.js?v=4"></script>
-<script src="app.js?v=4"></script>
+<script src="tasks.js?v=5"></script>
+<script src="marking.js?v=5"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>

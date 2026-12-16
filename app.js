@@ -1,262 +1,516 @@
-// ESP V Reading Duel — game logic. Questions live in questions.js.
+// ESP V Reading Duel — online 1v1 over WebRTC (PeerJS). Tasks live in tasks.js.
+// The player who creates the room ("host", player 0) runs the match; the joiner (player 1) sends
+// actions to the host and receives the match state back.
 
-const SCORE = {
-  correct: 100,     // right answer
-  first: 50,        // fastest correct answer on a task
-  streak: 25,       // bonus per correct answer from the Nth in a row
-  streakFrom: 3,
-  wrong: -25,       // wrong answer (no answer = 0)
-  finalTasks: 3,    // last N tasks are worth double
-  finalMult: 2
+const PREFIX = "esp5duel-v1-";
+const TIMES = {
+  short: { vocab: 30, word: 60, comp: 120, summary: 240 },
+  normal: { vocab: 45, word: 90, comp: 180, summary: 360 },
+  long: { vocab: 60, word: 150, comp: 300, summary: 600 }
 };
-const KEYS = [
-  { codes: ["KeyA", "KeyS", "KeyD", "KeyF"], labels: ["A", "S", "D", "F"] },
-  { codes: ["KeyJ", "KeyK", "KeyL", "Semicolon"], labels: ["J", "K", "L", ";"] }
-];
-const LETTERS = ["A", "B", "C", "D"];
-const STORE = "esp5-duel-settings";
+const MARK_SECS = 150;     // time to tick key points
+const GRACE_MS = 2500;     // wait for a late auto-submitted answer from the other computer
+const BONUS = { speed: 25, streak: 25, streakFrom: 3 };
+const PASS = 0.5;          // a task counts as correct when a player earns MORE than this share of its points
+const NAME_KEY = "esp5-duel-name";
 
 const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-let S = null;     // current match
-let lastSettings = null;
+const NET = { peer: null, conn: null, host: false, code: "" };
+let G = null;          // match state (host: the real one; joiner: last copy received)
+let ME = 0;            // 0 = host, 1 = joiner
+let builtKey = "";     // which screen is currently drawn
+let myDeadline = 0;    // local clock time when the current phase ends
+let autoSent = "";     // phase key for which we already auto-submitted
 
 function shuffle(arr) {
   const a = arr.slice();
-  for (let i = a.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
-  }
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
   return a;
 }
-
-function show(screen) {
-  for (const id of ["setup", "game", "results"]) $(id).hidden = id !== screen;
-  window.scrollTo(0, 0);
+function taskData(ref) {
+  const U = UNITS[ref.u];
+  if (ref.t === "vocab") return U.vocab[ref.k];
+  if (ref.t === "word") return U.words[ref.k];
+  if (ref.t === "comp") return U.comp[ref.k];
+  return U.summary;
+}
+function newStats() { return { points: 0, correct: 0, missed: 0, blank: 0, speed: 0, streak: 0, best: 0, disputes: 0 }; }
+function defaultSettings() {
+  return { units: Object.keys(UNITS).map(Number), nVocab: 0, nWords: 3, nComp: 3, summary: true, time: "normal", winRule: "correct" };
+}
+function countTasks(st) {
+  let v = 0, w = 0, c = 0;
+  for (const u of st.units) { v += UNITS[u].vocab.length; w += UNITS[u].words.length; c += UNITS[u].comp.length; }
+  return { vocab: Math.min(v, st.nVocab || 0), words: Math.min(w, st.nWords), comp: Math.min(c, st.nComp), summary: st.summary && st.units.length ? 1 : 0 };
 }
 
-// ───────────────── SETUP ─────────────────
-function buildSetup() {
-  const saved = JSON.parse(localStorage.getItem(STORE) || "{}");
-  const perUnit = {};
-  for (const q of QUESTIONS) perUnit[q.u] = (perUnit[q.u] || 0) + 1;
-
-  $("units").innerHTML = Object.entries(UNITS).map(([n, title]) => {
-    const on = !saved.units || saved.units.includes(+n);
-    return `<label><input type="checkbox" name="unit" value="${n}" ${on ? "checked" : ""}>
-      <span><b>Unit ${n}</b> · ${esc(title)} <span class="muted">(${perUnit[n] || 0})</span></span></label>`;
-  }).join("");
-
-  $("types").innerHTML = Object.entries(TYPES).map(([k, label]) => {
-    const on = !saved.types || saved.types.includes(k);
-    return `<label><input type="checkbox" name="type" value="${k}" ${on ? "checked" : ""}> ${esc(label)}</label>`;
-  }).join("");
-
-  if (saved.name1) $("name1").value = saved.name1;
-  if (saved.name2) $("name2").value = saved.name2;
-  for (const k of ["count", "secs", "winRule"]) if (saved[k]) $(k).value = saved[k];
-
-  document.querySelectorAll("#units input, #types input").forEach((el) => el.addEventListener("change", updatePool));
-  $("allUnits").onclick = () => { document.querySelectorAll("#units input").forEach((el) => (el.checked = true)); updatePool(); };
-  $("noUnits").onclick = () => { document.querySelectorAll("#units input").forEach((el) => (el.checked = false)); updatePool(); };
-  $("count").addEventListener("change", updatePool);
-  $("startBtn").onclick = () => startMatch(readSettings());
-  updatePool();
+// ───────────────────────── NETWORK ─────────────────────────
+function makeCode() {
+  const c = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from({ length: 5 }, () => c[Math.floor(Math.random() * c.length)]).join("");
 }
-
-function readSettings() {
-  return {
-    name1: $("name1").value.trim() || "Player 1",
-    name2: $("name2").value.trim() || "Player 2",
-    units: [...document.querySelectorAll("#units input:checked")].map((el) => +el.value),
-    types: [...document.querySelectorAll("#types input:checked")].map((el) => el.value),
-    count: +$("count").value,
-    secs: +$("secs").value,
-    winRule: $("winRule").value
-  };
+function myNameValue() {
+  const n = $("myName").value.trim().slice(0, 30);
+  if (n) localStorage.setItem(NAME_KEY, n);
+  return n;
 }
+function homeMsg(text, err) { $("homeMsg").textContent = text; $("homeMsg").className = "msg" + (err ? " err" : ""); }
 
-function poolFor(st) {
-  return QUESTIONS.filter((q) => st.units.includes(q.u) && st.types.includes(q.t));
-}
-
-function updatePool() {
-  const st = readSettings();
-  const n = poolFor(st).length;
-  const info = $("poolInfo");
-  if (n === 0) info.textContent = "No questions match — tick at least one unit and one task type.";
-  else if (n < st.count) info.textContent = `${n} questions available — the match will have ${n} tasks.`;
-  else info.textContent = `${n} questions available. Each match picks ${st.count} at random.`;
-  $("startBtn").disabled = n === 0;
-}
-
-// ───────────────── MATCH ─────────────────
-function newStats() {
-  return { points: 0, correct: 0, wrong: 0, none: 0, first: 0, streak: 0, best: 0 };
-}
-
-function startMatch(st) {
-  const pool = poolFor(st);
-  if (!pool.length) return;
-  lastSettings = st;
-  localStorage.setItem(STORE, JSON.stringify(st));
-
-  const tasks = shuffle(pool).slice(0, Math.min(st.count, pool.length)).map((q) => {
-    const opts = shuffle([q.a, ...q.w]);
-    return { ...q, opts, ans: opts.indexOf(q.a) };
+function createRoom() {
+  const name = myNameValue();
+  if (!name) return homeMsg("Type your name first.", true);
+  if (typeof Peer === "undefined") return homeMsg("Could not load the connection library — check your internet connection and reload.", true);
+  homeMsg("Creating room…");
+  NET.host = true; ME = 0; NET.code = makeCode();
+  const peer = new Peer(PREFIX + NET.code);
+  NET.peer = peer;
+  peer.on("open", () => {
+    G = { phase: "lobby", players: [{ name }, null], settings: defaultSettings(), tasks: [], i: -1,
+          answers: [null, null], marks: [null, null], ready: [false, false], stats: [newStats(), newStats()], log: [], n: 0 };
+    homeMsg("");
+    history.replaceState(null, "", location.pathname);
+    render();
   });
-  S = { ...st, names: [st.name1, st.name2], tasks, i: -1, phase: "idle", stats: [newStats(), newStats()], log: [] };
+  peer.on("connection", (conn) => {
+    if (NET.conn && NET.conn.open) {
+      conn.on("open", () => { conn.send({ err: "This room already has two players." }); setTimeout(() => conn.close(), 500); });
+      return;
+    }
+    NET.conn = conn;
+    conn.on("data", (d) => hostHandle(1, d));
+    conn.on("close", () => opponentLeft(conn));
+    conn.on("error", () => opponentLeft(conn));
+  });
+  peer.on("disconnected", () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on("error", (e) => {
+    if (e.type === "unavailable-id") { peer.destroy(); createRoom(); return; }
+    if (!G) homeMsg("Connection error (" + e.type + "). Check your internet and try again.", true);
+  });
+}
 
-  for (const p of [0, 1]) {
-    $("sName" + (p + 1)).textContent = S.names[p];
-    $("pName" + (p + 1)).textContent = S.names[p];
-    $("btns" + (p + 1)).innerHTML = LETTERS.map((L, k) =>
-      `<button data-p="${p}" data-k="${k}" tabindex="-1">${L}<small>key ${esc(KEYS[p].labels[k])}</small></button>`).join("");
+function joinRoom(code) {
+  const name = myNameValue();
+  if (!name) return homeMsg("Type your name first.", true);
+  code = (code || "").trim().toUpperCase();
+  if (code.length !== 5) return homeMsg("The room code has 5 letters.", true);
+  if (typeof Peer === "undefined") return homeMsg("Could not load the connection library — check your internet connection and reload.", true);
+  homeMsg("Connecting to room " + code + "…");
+  NET.host = false; ME = 1; NET.code = code;
+  const peer = new Peer();
+  NET.peer = peer;
+  const timeout = setTimeout(() => { if (!G) { homeMsg("Could not reach room " + code + ". Check the code and that your opponent’s page is still open.", true); cleanup(); } }, 15000);
+  peer.on("open", () => {
+    const conn = peer.connect(PREFIX + code, { reliable: true });
+    NET.conn = conn;
+    conn.on("open", () => conn.send({ a: "hello", name }));
+    conn.on("data", (d) => {
+      if (d.err) { clearTimeout(timeout); homeMsg(d.err, true); cleanup(); return; }
+      if (d.s) { clearTimeout(timeout); G = d.s; render(); }
+    });
+    conn.on("close", () => hostLeft());
+    conn.on("error", () => hostLeft());
+  });
+  peer.on("error", (e) => {
+    clearTimeout(timeout);
+    if (e.type === "peer-unavailable") homeMsg("Room " + code + " not found. Check the code — the creator’s page must stay open.", true);
+    else if (!G) homeMsg("Connection error (" + e.type + "). Check your internet and try again.", true);
+    if (!G) cleanup();
+  });
+}
+
+function send(obj) { if (NET.conn && NET.conn.open) NET.conn.send(obj); }
+
+// Everyone (host included) acts through this: the host applies it, the joiner forwards it.
+function act(d) { if (NET.host) hostHandle(0, d); else send(d); }
+
+function cleanup() {
+  const conn = NET.conn, peer = NET.peer;
+  NET.conn = null; NET.peer = null; G = null; builtKey = "";
+  try { conn && conn.close(); } catch (e) {}
+  try { peer && peer.destroy(); } catch (e) {}
+}
+function goHome() { cleanup(); $("banner").hidden = true; showSection("home"); history.replaceState(null, "", location.pathname); }
+
+function opponentLeft(conn) {
+  if (!NET.host || !G || conn !== NET.conn) return;
+  NET.conn = null;
+  const wasPlaying = G.phase !== "lobby";
+  G.players[1] = null;
+  resetToLobby();
+  showBanner(wasPlaying ? "Your opponent disconnected — the match was cancelled. Share the code again to play."
+                        : "Your opponent left the room.", false);
+  render();
+}
+function hostLeft() {
+  if (NET.host || !G) return;
+  showBanner("Lost connection to the room (the creator left or the internet dropped).", true);
+}
+function showBanner(text, homeButton) {
+  $("bannerText").textContent = text;
+  $("bannerBtn").hidden = !homeButton;
+  $("banner").hidden = false;
+  if (!homeButton) setTimeout(() => ($("banner").hidden = true), 8000);
+}
+
+// ───────────────────────── HOST: MATCH LOGIC ─────────────────────────
+function hostHandle(p, d) {
+  if (!G || !d || !d.a) return;
+  switch (d.a) {
+    case "hello":
+      if (p === 1) G.players[1] = { name: String(d.name || "Player 2").slice(0, 30) };
+      break;
+    case "settings":
+      if (p === 0 && G.phase === "lobby") G.settings = d.settings;
+      break;
+    case "start":
+      if (p === 0 && G.phase === "lobby" && G.players[1]) startMatch();
+      break;
+    case "answer":
+      if (G.phase === "answer" && !G.answers[p]) {
+        G.answers[p] = { text: String(d.text || "").slice(0, 5000), n: ++G.n };
+        if (G.answers[0] && G.answers[1]) toMark();
+      }
+      break;
+    case "marks":
+      if (G.phase === "mark" && !G.marks[p]) {
+        const n = taskData(G.tasks[G.i]).keys.length;
+        const clean = (arr) => Array.from({ length: n }, (_, k) => !!(arr && arr[k]));
+        G.marks[p] = { self: clean(d.self), opp: clean(d.opp) };
+        if (G.marks[0] && G.marks[1]) finishTask();
+      }
+      break;
+    case "ready":
+      if (G.phase === "result" && !G.ready[p]) {
+        G.ready[p] = true;
+        if (G.ready[0] && G.ready[1]) nextTask();
+      }
+      break;
+    case "again":
+      if (p === 0 && G.phase === "final") resetToLobby();
+      break;
   }
-  updateScores();
-  show("game");
+  broadcast();
+}
+
+function resetToLobby() {
+  Object.assign(G, { phase: "lobby", tasks: [], i: -1, answers: [null, null], marks: [null, null], ready: [false, false],
+                     stats: [newStats(), newStats()], log: [], n: 0 });
+}
+
+function startMatch() {
+  const st = G.settings;
+  const vocab = [], words = [], comps = [];
+  for (const u of st.units) {
+    UNITS[u].vocab.forEach((_, k) => vocab.push({ t: "vocab", u, k }));
+    UNITS[u].words.forEach((_, k) => words.push({ t: "word", u, k }));
+    UNITS[u].comp.forEach((_, k) => comps.push({ t: "comp", u, k }));
+  }
+  const byOrder = (a, b) => a.u - b.u || a.k - b.k;   // keep the worksheet order
+  const tasks = [...shuffle(vocab).slice(0, st.nVocab || 0).sort(byOrder), ...shuffle(words).slice(0, st.nWords).sort(byOrder), ...shuffle(comps).slice(0, st.nComp).sort(byOrder)];
+  if (st.summary && st.units.length) tasks.push({ t: "summary", u: st.units[Math.floor(Math.random() * st.units.length)] });
+  if (!tasks.length) return;
+  Object.assign(G, { tasks, i: -1, stats: [newStats(), newStats()], log: [] });
   nextTask();
 }
 
-function isFinal(i) {
-  return S.tasks.length >= 6 && i >= S.tasks.length - SCORE.finalTasks;
-}
-
-function promptHtml(t) {
-  if (t.t === "word") {
-    const where = t.p ? (t.p === "title" ? " (title)" : ` (Para ${esc(t.p)})`) : "";
-    return `Explain the expression <q>${esc(t.q)}</q>${where}, as used in the article.`;
-  }
-  if (t.t === "vocab") return `Best Vietnamese equivalent of <q>${esc(t.q)}</q>`;
-  return esc(t.q);
-}
-
 function nextTask() {
-  S.i++;
-  if (S.i >= S.tasks.length) return showResults();
-  const t = S.tasks[S.i];
-  S.cur = { picks: [null, null], start: performance.now(), n: 0 };
-
-  $("taskNum").textContent = `Task ${S.i + 1} / ${S.tasks.length}`;
-  $("meta").innerHTML = `<span class="tag">Unit ${t.u}</span><span class="tag">${esc(TYPES[t.t])}</span>` +
-    `<span class="muted">${esc(UNITS[t.u])}</span>` + (isFinal(S.i) ? `<span class="tag final">FINAL ×${SCORE.finalMult}</span>` : "");
-  $("prompt").innerHTML = promptHtml(t);
-  $("opts").innerHTML = t.opts.map((o, k) =>
-    `<li id="opt${k}"><span class="L">${LETTERS[k]}</span><span class="txt">${esc(o)}</span></li>`).join("");
-  $("explain").hidden = true;
-  $("nextBtn").hidden = true;
-
-  for (const p of [0, 1]) {
-    $("btns" + (p + 1)).querySelectorAll("button").forEach((b) => (b.disabled = false));
-    $("status" + (p + 1)).innerHTML = `<span class="muted">Waiting for answer…</span>`;
-  }
-  S.phase = "answer";
-  clearInterval(S.timer);
-  S.timer = setInterval(tick, 100);
-  tick();
+  G.i++;
+  if (G.i >= G.tasks.length) { G.phase = "final"; return; }
+  const secs = TIMES[G.settings.time][G.tasks[G.i].t];
+  Object.assign(G, { phase: "answer", answers: [null, null], marks: [null, null], ready: [false, false], limit: secs, deadline: Date.now() + secs * 1000 });
 }
 
-function tick() {
-  const left = Math.max(0, S.secs - (performance.now() - S.cur.start) / 1000);
-  $("timerFill").style.width = (100 * left / S.secs) + "%";
-  $("timer").classList.toggle("low", left <= 5);
-  $("timeLeft").textContent = Math.ceil(left) + "s left";
-  if (left <= 0) reveal();
+function toMark() {
+  for (const p of [0, 1]) if (!G.answers[p]) G.answers[p] = { text: "", n: 999 };
+  G.phase = "mark";
+  G.limit = MARK_SECS;
+  G.markDeadline = Date.now() + MARK_SECS * 1000;
+  if (G.answers.every((a) => !a.text.trim())) finishTask();   // nothing to mark
 }
 
-function pick(p, k) {
-  if (!S || S.phase !== "answer" || S.cur.picks[p]) return;
-  S.cur.picks[p] = { k, t: performance.now() - S.cur.start, n: ++S.cur.n };   // n = arrival order (breaks exact-time ties)
-  $("btns" + (p + 1)).querySelectorAll("button").forEach((b) => (b.disabled = true));
-  $("status" + (p + 1)).innerHTML = `<span class="big">🔒 Locked in</span> <span class="muted">(${(S.cur.picks[p].t / 1000).toFixed(1)}s — hidden)</span>`;
-  if (S.cur.picks[0] && S.cur.picks[1]) reveal();
-}
-
-function reveal() {
-  if (S.phase !== "answer") return;
-  S.phase = "reveal";
-  S.revealedAt = performance.now();
-  clearInterval(S.timer);
-  $("timeLeft").textContent = "Time’s up / both answered";
-
-  const t = S.tasks[S.i];
-  const picks = S.cur.picks;
-  const correctOrder = picks.filter((pk) => pk && pk.k === t.ans).map((pk) => pk.n);
-  const firstN = correctOrder.length ? Math.min(...correctOrder) : null;
-  const mult = isFinal(S.i) ? SCORE.finalMult : 1;
+function finishTask() {
+  const ref = G.tasks[G.i], td = taskData(ref);
+  const value = TASK_TYPES[ref.t].value, n = td.keys.length;
+  const blank = G.answers.map((a) => !a || !a.text.trim());
+  const firstP = [0, 1].filter((p) => !blank[p]).sort((a, b) => G.answers[a].n - G.answers[b].n)[0];
 
   const res = [0, 1].map((p) => {
-    const st = S.stats[p], pk = picks[p];
-    const parts = [];
-    let pts = 0, verdict;
-    if (!pk) {
-      st.none++; st.streak = 0; verdict = "none";
-    } else if (pk.k !== t.ans) {
-      st.wrong++; st.streak = 0; verdict = "wrong";
-      pts = SCORE.wrong; parts.push(`${SCORE.wrong} wrong`);
-    } else {
-      st.correct++; st.streak++; st.best = Math.max(st.best, st.streak); verdict = "correct";
-      pts = SCORE.correct; parts.push(`+${SCORE.correct} correct`);
-      if (pk.n === firstN) { pts += SCORE.first; st.first++; parts.push(`+${SCORE.first} first`); }
-      if (st.streak >= SCORE.streakFrom) { pts += SCORE.streak; parts.push(`+${SCORE.streak} streak (${st.streak} in a row)`); }
-    }
-    if (mult > 1 && pts !== 0) { pts *= mult; parts.push(`×${mult} final`); }
+    const selfM = G.marks[p] ? G.marks[p].self : null;
+    const oppM = G.marks[1 - p] ? G.marks[1 - p].opp : null;
+    const per = td.keys.map((_, k) => {
+      if (blank[p]) return 0;
+      const v = [];
+      if (selfM) v.push(selfM[k] ? 1 : 0);
+      if (oppM) v.push(oppM[k] ? 1 : 0);
+      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
+    });
+    const disputes = !blank[p] && selfM && oppM ? td.keys.filter((_, k) => selfM[k] !== oppM[k]).length : 0;
+    const frac = per.reduce((a, b) => a + b, 0) / n;
+    const st = G.stats[p];
+    const base = Math.round(value * frac);
+    let pts = base;
+    const parts = [`${base} / ${value} for key points`];
+    const ok = !blank[p] && frac > PASS + 1e-9;
+    if (blank[p]) { st.blank++; st.streak = 0; }
+    else if (ok) {
+      st.correct++; st.streak++; st.best = Math.max(st.best, st.streak);
+      if (p === firstP) { pts += BONUS.speed; st.speed++; parts.push(`+${BONUS.speed} first to submit`); }
+      if (st.streak >= BONUS.streakFrom) { pts += BONUS.streak; parts.push(`+${BONUS.streak} streak (${st.streak} in a row)`); }
+    } else { st.missed++; st.streak = 0; }
     st.points += pts;
-    return { pk, pts, parts, verdict };
+    st.disputes += disputes;
+    return { per, frac, pts, parts, ok, blank: blank[p], disputes, selfMarked: !!selfM, oppMarked: !!oppM };
   });
-  S.log.push({ t, res });
-
-  // highlight options
-  $("opt" + t.ans).classList.add("correct");
-  res.forEach((r, p) => {
-    if (!r.pk) return;
-    const li = $("opt" + r.pk.k);
-    if (r.pk.k !== t.ans) li.classList.add("wrongpick");
-    li.insertAdjacentHTML("beforeend", `<span class="chip c${p + 1}">${esc(S.names[p])}</span>`);
-  });
-
-  // per-player result
-  res.forEach((r, p) => {
-    let html;
-    if (r.verdict === "none") html = `<span class="big muted">⏱ No answer</span> · 0`;
-    else {
-      const head = r.verdict === "correct"
-        ? `<span class="big ok">✓ Correct (${LETTERS[r.pk.k]})</span>`
-        : `<span class="big bad">✗ Wrong (${LETTERS[r.pk.k]})</span>`;
-      const sign = r.pts > 0 ? "+" : "";
-      html = `${head} · <b>${sign}${r.pts}</b> <span class="muted">· ${(r.pk.t / 1000).toFixed(1)}s</span><br><span class="muted">${r.parts.join(", ")}</span>`;
-    }
-    $("status" + (p + 1)).innerHTML = html;
-    $("btns" + (p + 1)).querySelectorAll("button").forEach((b) => (b.disabled = true));
-  });
-
-  const ex = `<b>Answer: ${LETTERS[t.ans]}.</b> ${esc(t.a)}` + (t.e ? `<br><span class="muted">${esc(t.e)}</span>` : "");
-  $("explain").innerHTML = ex;
-  $("explain").hidden = false;
-  $("nextBtn").textContent = S.i + 1 >= S.tasks.length ? "See results ▶" : "Next task ▶";
-  $("nextBtn").hidden = false;
-  updateScores();
+  G.log.push({ ref, answers: G.answers.map((a) => (a ? a.text : "")), res });
+  G.phase = "result";
 }
 
-function updateScores() {
+// What the players may see right now: answers stay hidden while writing, marks while marking.
+function viewFor() {
+  const v = JSON.parse(JSON.stringify(G));
+  if (v.phase === "answer") v.answers = v.answers.map((a) => (a ? { submitted: true } : null));
+  if (v.phase === "mark") v.marks = v.marks.map((m) => (m ? { submitted: true } : null));
+  delete v.deadline; delete v.markDeadline;
+  v.remaining = v.phase === "answer" ? G.deadline - Date.now() : v.phase === "mark" ? G.markDeadline - Date.now() : 0;
+  return v;
+}
+
+function broadcast() {
+  send({ s: viewFor() });
+  render();
+}
+
+// Host clock: end a phase when time is up, even if a player never answers or marks.
+setInterval(() => {
+  if (!NET.host || !G) return;
+  if (G.phase === "answer" && Date.now() > G.deadline + GRACE_MS) { toMark(); broadcast(); }
+  else if (G.phase === "mark" && Date.now() > G.markDeadline + GRACE_MS) { finishTask(); broadcast(); }
+}, 250);
+
+// ───────────────────────── RENDERING ─────────────────────────
+function showSection(id) { for (const s of ["home", "lobby", "play", "final"]) $(s).hidden = s !== id; }
+function nameOf(v, p) { return v.players[p] ? v.players[p].name : "…"; }
+function you(p) { return p === ME ? " (you)" : ""; }
+function currentView() { return G ? (NET.host ? viewFor() : G) : null; }
+
+function render() {
+  const v = currentView();
+  if (!v) { showSection("home"); return; }
+  const key = v.phase === "lobby" ? "lobby" : v.phase === "final" ? "final" : v.phase + "-" + v.i;
+  if (key !== builtKey) {
+    builtKey = key;
+    if (v.phase === "answer" || v.phase === "mark") myDeadline = Date.now() + Math.max(0, v.remaining);
+    build(v);
+  }
+  update(v);
+}
+
+function build(v) {
+  if (v.phase === "lobby") return buildLobby(v);
+  if (v.phase === "final") return buildFinal(v);
+  showSection("play");
+  window.scrollTo(0, 0);
+  const ref = v.tasks[v.i], td = taskData(ref), U = UNITS[ref.u];
+  for (const p of [0, 1]) $("sName" + p).textContent = nameOf(v, p) + you(p);
+  $("taskNum").textContent = `Task ${v.i + 1} / ${v.tasks.length}`;
+  $("meta").innerHTML = `<span class="tag sec">${esc(TASK_TYPES[ref.t].label)}</span><span class="tag">Unit ${ref.u}</span><span class="muted">${esc(U.title)}</span>`;
+  if (ref.t === "vocab") {
+    $("instr").textContent = "Give the Vietnamese equivalent of this word / expression, as used in the article.";
+    $("item").innerHTML = `<span class="expr">${esc(td.q)}</span>`;
+  } else if (ref.t === "word") {
+    $("instr").textContent = "Explain the meaning of the following expression, as used in the article.";
+    $("item").innerHTML = `<span class="expr">${esc(td.q)}</span> <span class="muted" style="font-weight:400">(${td.p === "title" ? "title" : "Paragraph " + esc(td.p)})</span>`;
+  } else if (ref.t === "comp") {
+    $("instr").textContent = "Answer the following question in your own words.";
+    $("item").textContent = td.q;
+  } else {
+    $("instr").textContent = "Summarise the article in a short paragraph (about 80–120 words) covering its main ideas.";
+    $("item").innerHTML = `Unit ${ref.u}: <span class="expr">${esc(U.title)}</span>`;
+  }
+
+  $("answerArea").hidden = v.phase !== "answer";
+  $("markArea").hidden = v.phase !== "mark";
+  $("resultArea").hidden = v.phase !== "result";
+
+  if (v.phase === "answer") {
+    $("ans").value = "";
+    $("ans").disabled = false;
+    $("ans").rows = ref.t === "summary" ? 9 : ref.t === "comp" ? 6 : ref.t === "vocab" ? 2 : 3;
+    $("submitBtn").disabled = false;
+    $("wc").textContent = "0 words";
+    setTimeout(() => $("ans").focus(), 50);
+  }
+  if (v.phase === "mark") buildMark(v, td);
+  if (v.phase === "result") buildResult(v, td);
+}
+
+function answerHtml(text) {
+  return text && text.trim() ? `<div class="answerbox">${esc(text)}</div>` : `<div class="answerbox blank">No answer</div>`;
+}
+function modelHtml(td) {
+  return `<div class="model"><b>Model answer</b>${td.p ? ` <span class="muted">(Para ${esc(td.p)})</span>` : ""}<br>${esc(td.model)}
+    <div style="margin-top:6px"><b>Key points</b></div><ol style="margin:2px 0 0;padding-left:22px">${td.keys.map((k) => `<li>${esc(k)}</li>`).join("")}</ol></div>`;
+}
+
+function buildMark(v, td) {
+  const box = (p, who, field) => {
+    const text = v.answers[p].text;
+    const blank = !text.trim();
+    const checks = blank ? `<p class="muted">Nothing to mark.</p>` :
+      `<div class="muted" style="margin-top:8px">Tick the key points this answer covers:</div>
+       <ul class="kp">${td.keys.map((k, i) => `<li><label><input type="checkbox" data-f="${field}" data-k="${i}"> ${esc(k)}</label></li>`).join("")}</ul>`;
+    return `<div class="side p${p}"><h3 class="c${p}">${esc(who)}</h3>${answerHtml(text)}${checks}</div>`;
+  };
+  const mine = box(ME, "Your answer", "self");
+  const theirs = box(1 - ME, nameOf(v, 1 - ME) + "’s answer", "opp");
+  $("markArea").innerHTML = `${modelHtml(td)}
+    <h3 style="margin-top:14px">Mark both answers</h3>
+    <div class="two">${ME === 0 ? mine + theirs : theirs + mine}</div>
+    <div class="actions"><span id="markStatus"></span><button class="primary" id="marksBtn">Submit marks</button></div>`;
+  $("marksBtn").onclick = submitMarks;
+}
+
+function submitMarks() {
+  if (!$("marksBtn") || $("marksBtn").disabled) return;
+  const read = (f) => [...document.querySelectorAll(`#markArea input[data-f="${f}"]`)].reduce((arr, el) => { arr[+el.dataset.k] = el.checked; return arr; }, []);
+  act({ a: "marks", self: read("self"), opp: read("opp") });
+  document.querySelectorAll("#markArea input").forEach((el) => (el.disabled = true));
+  $("marksBtn").disabled = true;
+}
+
+function buildResult(v, td) {
+  const L = v.log[v.log.length - 1];
+  const side = (p) => {
+    const r = L.res[p];
+    const marks = td.keys.map((k, i) => {
+      const x = r.per[i];
+      const cls = r.blank || x === 0 ? "n" : x === 1 ? "y" : "h";
+      const sym = r.blank || x === 0 ? "✗" : x === 1 ? "✓" : "½";
+      return `<div><span class="mk ${cls}">${sym}</span>${esc(k)}</div>`;
+    }).join("");
+    const verdict = r.blank ? `<span class="verdict bad">No answer</span>` : r.ok ? `<span class="verdict ok">✓ Correct</span>` : `<span class="verdict bad">✗ Not enough</span>`;
+    const notes = [];
+    if (r.disputes) notes.push(`⚠ ${r.disputes} key point${r.disputes > 1 ? "s" : ""} marked differently (counted as ½)`);
+    if (!r.blank && (!r.selfMarked || !r.oppMarked)) notes.push("only one player marked this answer");
+    return `<div class="side p${p}"><h3 class="c${p}">${esc(nameOf(v, p) + you(p))}</h3>${answerHtml(L.answers[p])}
+      <div style="margin-top:8px">${marks}</div>
+      <div style="margin-top:8px">${verdict} · <b>+${r.pts}</b><br><span class="muted">${r.parts.join(", ")}${notes.length ? "<br>" + notes.join("; ") : ""}</span></div></div>`;
+  };
+  $("resultArea").innerHTML = `<div class="two">${side(0)}${side(1)}</div>
+    <div style="margin-top:12px">${modelHtml(td)}</div>
+    <div class="actions"><span id="readyStatus" class="muted"></span>
+      <button class="primary" id="readyBtn">${v.i + 1 >= v.tasks.length ? "See final results ▶" : "Next task ▶"}</button></div>`;
+  $("readyBtn").onclick = () => { act({ a: "ready" }); $("readyBtn").disabled = true; };
+}
+
+function update(v) {
+  if (v.phase === "lobby") return updateLobby(v);
+  if (v.phase === "final") return;
   for (const p of [0, 1]) {
-    const st = S.stats[p];
-    $("sPts" + (p + 1)).textContent = st.points;
-    $("sSub" + (p + 1)).textContent = `✓ ${st.correct} correct` + (st.streak >= 2 ? ` · 🔥 ${st.streak} in a row` : "");
+    const st = v.stats[p];
+    $("sPts" + p).textContent = st.points;
+    $("sSub" + p).textContent = `✓ ${st.correct} correct` + (st.streak >= 2 ? ` · 🔥 ${st.streak} in a row` : "");
+  }
+  const opp = 1 - ME, oppName = nameOf(v, opp);
+  if (v.phase === "answer") {
+    const mine = v.answers[ME], theirs = v.answers[opp];
+    if (mine) { $("ans").disabled = true; $("submitBtn").disabled = true; }
+    $("answerStatus").innerHTML = (mine ? `<b class="ok">✓ Submitted</b> · ` : "") +
+      `<span class="muted">${esc(oppName)} ${theirs ? "has submitted" : "is writing…"}</span>`;
+  } else if (v.phase === "mark" && $("markStatus")) {
+    const mine = v.marks[ME], theirs = v.marks[opp];
+    $("markStatus").innerHTML = (mine ? `<b class="ok">✓ Marks submitted</b> · ` : "") +
+      `<span class="muted">${esc(oppName)} ${theirs ? "has submitted marks" : "is marking…"}</span>`;
+  } else if (v.phase === "result" && $("readyStatus")) {
+    $("readyStatus").textContent = v.ready[opp] ? `${oppName} is ready` : `Waiting for ${oppName}…`;
+    if (v.ready[ME]) $("readyBtn").disabled = true;
   }
 }
 
-// ───────────────── RESULTS ─────────────────
-function decide() {
-  const [a, b] = S.stats;
-  const order = S.winRule === "points" ? ["points", "correct"] : ["correct", "points"];
+// Timer + auto-submit when time runs out, for both players.
+setInterval(() => {
+  const phase = G ? G.phase : null;
+  if (phase !== "answer" && phase !== "mark") { $("timeLeft").textContent = ""; $("timerFill").style.width = "0%"; return; }
+  const left = Math.max(0, (myDeadline - Date.now()) / 1000);
+  $("timerFill").style.width = Math.min(100, (100 * left) / (G.limit || 1)) + "%";
+  $("timer").classList.toggle("low", left <= 10);
+  const secs = Math.ceil(left);
+  $("timeLeft").textContent = (phase === "mark" ? "Marking · " : "") + `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")} left`;
+  const key = phase + "-" + G.i;
+  if (left <= 0 && autoSent !== key) {
+    const view = currentView();
+    if (phase === "answer" && !view.answers[ME]) { autoSent = key; submitAnswer(); }
+    if (phase === "mark" && !view.marks[ME]) { autoSent = key; submitMarks(); }
+  }
+}, 250);
+
+function submitAnswer() {
+  if ($("submitBtn").disabled) return;
+  act({ a: "answer", text: $("ans").value });
+  $("ans").disabled = true;
+  $("submitBtn").disabled = true;
+}
+
+// ───────── lobby ─────────
+function buildLobby(v) {
+  showSection("lobby");
+  $("roomCode").textContent = NET.code;
+  $("roomLink").value = `${location.origin}${location.pathname}?room=${NET.code}`;
+  $("settingsForm").hidden = !NET.host;
+  $("settingsView").hidden = NET.host;
+  $("startBtn").hidden = !NET.host;
+  $("settingsNote").textContent = NET.host ? "" : "(chosen by the room creator)";
+  if (!NET.host) return;
+  const st = v.settings;
+  $("unitBoxes").innerHTML = Object.entries(UNITS).map(([n, U]) =>
+    `<label><input type="checkbox" value="${n}" ${st.units.includes(+n) ? "checked" : ""}>
+      <span><b>Unit ${n}</b> · ${esc(U.title)} <span class="muted">(${U.words.length} expr. + ${U.comp.length} q. + ${U.vocab.length} vocab)</span></span></label>`).join("");
+  $("nVocab").innerHTML = Array.from({ length: 11 }, (_, i) => `<option>${i}</option>`).join("");
+  $("nVocab").value = st.nVocab || 0;
+  $("nWords").innerHTML = Array.from({ length: 11 }, (_, i) => `<option>${i}</option>`).join("");
+  $("nComp").innerHTML = Array.from({ length: 11 }, (_, i) => `<option>${i}</option>`).join("");
+  $("nWords").value = st.nWords; $("nComp").value = st.nComp;
+  $("summary").value = st.summary ? "1" : "0";
+  $("time").value = st.time; $("winRule").value = st.winRule;
+}
+
+function readSettingsForm() {
+  return {
+    units: [...document.querySelectorAll("#unitBoxes input:checked")].map((el) => +el.value),
+    nVocab: +$("nVocab").value, nWords: +$("nWords").value, nComp: +$("nComp").value, summary: $("summary").value === "1",
+    time: $("time").value, winRule: $("winRule").value
+  };
+}
+
+function updateLobby(v) {
+  $("lobbyPlayers").innerHTML = [0, 1].map((p) => v.players[p]
+    ? `<span class="pill p${p}">${esc(v.players[p].name)}${you(p)}</span>`
+    : `<span class="pill empty">waiting for opponent…</span>`).join("");
+  const st = v.settings, c = countTasks(st), total = c.vocab + c.words + c.comp + c.summary;
+  const unitsTxt = st.units.length === Object.keys(UNITS).length ? "All units" : st.units.length ? (st.units.length > 1 ? "Units " : "Unit ") + st.units.join(", ") : "No units";
+  const desc = `${unitsTxt} · ${c.vocab ? c.vocab + " vocab, " : ""}${c.words} expression${c.words === 1 ? "" : "s"}, ${c.comp} question${c.comp === 1 ? "" : "s"}${c.summary ? ", 1 summary" : ""} = <b>${total} tasks</b> · ` +
+    `time: ${st.time} · winner: ${st.winRule === "points" ? "most points" : "most correct tasks"}`;
+  if (NET.host) {
+    $("lobbyMsg").innerHTML = !v.players[1] ? "Share the code — you can start when your opponent joins."
+      : !total ? "Pick at least one unit and one task." : desc;
+    $("startBtn").disabled = !v.players[1] || !total;
+  } else {
+    $("settingsView").innerHTML = `<p style="margin:0">${desc}</p><p class="muted" style="margin:6px 0 0">Open the text of ${st.units.length === 1 ? "Unit " + st.units[0] : "these units"} so you can refer to it.</p>`;
+    $("lobbyMsg").textContent = "Waiting for the room creator to start the match…";
+  }
+}
+
+// ───────── final ─────────
+function decide(v) {
+  const [a, b] = v.stats;
+  const order = v.settings.winRule === "points" ? ["points", "correct"] : ["correct", "points"];
   const label = { correct: "correct tasks", points: "points" };
   for (const k of order) {
     if (a[k] !== b[k]) {
       const w = a[k] > b[k] ? 0 : 1;
-      const reason = k === order[0]
-        ? `${label[k]}: ${a[k]} – ${b[k]}`
+      const reason = k === order[0] ? `${label[k]}: ${a[k]} – ${b[k]}`
         : `tied on ${label[order[0]]} (${a[order[0]]} – ${b[order[0]]}), won on ${label[k]}: ${a[k]} – ${b[k]}`;
       return { w, reason };
     }
@@ -264,62 +518,51 @@ function decide() {
   return { w: -1, reason: `same ${label[order[0]]} and same ${label[order[1]]}` };
 }
 
-function showResults() {
-  clearInterval(S.timer);
-  S.phase = "done";
-  const d = decide();
-  $("winner").innerHTML = d.w < 0 ? "🤝 It’s a draw!" : `🏆 <span class="p${d.w + 1}">${esc(S.names[d.w])}</span> wins!`;
+function buildFinal(v) {
+  showSection("final");
+  window.scrollTo(0, 0);
+  const d = decide(v);
+  $("winner").innerHTML = d.w < 0 ? "🤝 It’s a draw!" : `🏆 <span class="c${d.w}">${esc(nameOf(v, d.w))}</span> wins!`;
   $("winReason").textContent = d.reason.charAt(0).toUpperCase() + d.reason.slice(1);
-
-  for (const p of [0, 1]) {
-    $("rName" + (p + 1)).textContent = S.names[p];
-    $("rvName" + (p + 1)).textContent = S.names[p];
-  }
-  const rows = [
-    ["Points", "points"], ["Correct tasks", "correct"], ["Wrong answers", "wrong"],
-    ["No answer", "none"], ["First-correct bonuses", "first"], ["Best streak", "best"]
-  ];
+  for (const p of [0, 1]) $("fName" + p).textContent = nameOf(v, p) + you(p);
+  const rows = [["Points", "points"], ["Correct tasks (more than half the points)", "correct"], ["Not enough", "missed"], ["No answer", "blank"],
+    ["“First to submit” bonuses", "speed"], ["Best streak", "best"], ["Key points marked differently", "disputes"]];
   $("statsBody").innerHTML = rows.map(([lab, k]) =>
-    `<tr><td>${lab}</td><td class="num"><b>${S.stats[0][k]}</b></td><td class="num"><b>${S.stats[1][k]}</b></td></tr>`).join("");
-
-  $("reviewBody").innerHTML = S.log.map(({ t, res }, i) => {
-    const cell = (r) => {
-      if (!r.pk) return `<span class="muted">—</span> 0`;
-      const mark = r.verdict === "correct" ? `<span class="ok">✓ ${LETTERS[r.pk.k]}</span>` : `<span class="bad">✗ ${LETTERS[r.pk.k]}</span>`;
-      return `${mark} ${r.pts > 0 ? "+" : ""}${r.pts}`;
-    };
-    const short = t.q;
-    return `<tr><td>${i + 1}</td><td><span class="muted">U${t.u} · ${esc(TYPES[t.t])}</span><br>${esc(short)}</td>` +
-      `<td>${LETTERS[t.ans]}. ${esc(t.a)}</td><td>${cell(res[0])}</td><td>${cell(res[1])}</td></tr>`;
+    `<tr><td>${lab}</td><td class="num"><b>${v.stats[0][k]}</b></td><td class="num"><b>${v.stats[1][k]}</b></td></tr>`).join("");
+  $("againBtn").hidden = !NET.host;
+  $("finalMsg").textContent = NET.host ? "" : "The room creator can start another match.";
+  $("reviewBody").innerHTML = v.log.map((L, i) => {
+    const td = taskData(L.ref);
+    const head = L.ref.t === "vocab" ? `Vietnamese for: <b>${esc(td.q)}</b>` : L.ref.t === "word" ? `Explain: <b>${esc(td.q)}</b> (Para ${esc(td.p)})` : L.ref.t === "comp" ? esc(td.q) : `Summarise Unit ${L.ref.u}: ${esc(UNITS[L.ref.u].title)}`;
+    const cell = (p) => `<div class="side p${p}"><b class="c${p}">${esc(nameOf(v, p))}</b> — ${L.res[p].blank ? "no answer" : L.res[p].ok ? "✓" : "✗"} <b>+${L.res[p].pts}</b>${answerHtml(L.answers[p])}</div>`;
+    return `<div class="task"><div class="muted" style="font-size:.85rem">${i + 1}. Unit ${L.ref.u} · ${esc(TASK_TYPES[L.ref.t].label)}</div>
+      <div style="margin:2px 0 8px">${head}</div><div class="two">${cell(0)}${cell(1)}</div>
+      <div class="muted" style="margin-top:6px"><b>Model:</b> ${esc(td.model)}</div></div>`;
   }).join("");
-  show("results");
 }
 
-// ───────────────── INPUT ─────────────────
-document.addEventListener("keydown", (e) => {
-  if (!S || $("game").hidden || e.repeat) return;
-  if (e.target && /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
-  if (S.phase === "answer") {
-    for (const p of [0, 1]) {
-      const k = KEYS[p].codes.indexOf(e.code);
-      if (k >= 0) { e.preventDefault(); pick(p, k); }
-    }
-  } else if (S.phase === "reveal" && (e.code === "Enter" || e.code === "Space" || e.code === "NumpadEnter")) {
-    e.preventDefault();
-    if (performance.now() - S.revealedAt > 600) nextTask();   // small guard against skipping by accident
-  }
+// ───────────────────────── WIRING ─────────────────────────
+$("createBtn").onclick = createRoom;
+$("joinBtn").onclick = () => joinRoom($("joinCode").value);
+$("joinCode").addEventListener("keydown", (e) => { if (e.key === "Enter") joinRoom($("joinCode").value); });
+$("submitBtn").onclick = submitAnswer;
+$("ans").addEventListener("input", () => {
+  const n = $("ans").value.trim().split(/\s+/).filter(Boolean).length;
+  $("wc").textContent = n + (n === 1 ? " word" : " words");
 });
+$("ans").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitAnswer(); } });
+$("startBtn").onclick = () => act({ a: "start" });
+$("againBtn").onclick = () => act({ a: "again" });
+$("leaveBtn").onclick = () => { if (confirm("Leave this room?")) goHome(); };
+$("homeBtn").onclick = () => { if (confirm("Leave this room?")) goHome(); };
+$("bannerBtn").onclick = goHome;
+$("copyBtn").onclick = () => { navigator.clipboard && navigator.clipboard.writeText($("roomLink").value); $("copyBtn").textContent = "Copied"; setTimeout(() => ($("copyBtn").textContent = "Copy"), 1500); };
+$("allUnits").onclick = () => { document.querySelectorAll("#unitBoxes input").forEach((el) => (el.checked = true)); act({ a: "settings", settings: readSettingsForm() }); };
+$("noUnits").onclick = () => { document.querySelectorAll("#unitBoxes input").forEach((el) => (el.checked = false)); act({ a: "settings", settings: readSettingsForm() }); };
+$("settingsForm").addEventListener("change", () => act({ a: "settings", settings: readSettingsForm() }));
+window.addEventListener("beforeunload", (e) => { if (G && G.phase !== "lobby" && G.phase !== "final") { e.preventDefault(); e.returnValue = ""; } });
 
-document.addEventListener("click", (e) => {
-  const b = e.target.closest(".btns button");
-  if (b && !b.disabled) pick(+b.dataset.p, +b.dataset.k);
-});
-
-$("nextBtn").onclick = () => { if (S && S.phase === "reveal") nextTask(); };
-$("quitBtn").onclick = () => {
-  if (confirm("Quit this match? Scores will be lost.")) { clearInterval(S.timer); S = null; show("setup"); }
-};
-$("rematchBtn").onclick = () => startMatch(lastSettings);
-$("setupBtn").onclick = () => { S = null; show("setup"); updatePool(); };
-
-buildSetup();
+$("myName").value = localStorage.getItem(NAME_KEY) || "";
+const roomParam = new URLSearchParams(location.search).get("room");
+if (roomParam) { $("joinCode").value = roomParam.toUpperCase().slice(0, 5); homeMsg("Type your name and press Join to enter room " + roomParam.toUpperCase() + "."); }
+showSection("home");
